@@ -14,10 +14,12 @@ import yfinance as yf
 import scanner as sc
 
 STOP_TARGETS = [(2.0, 3.0), (1.5, 3.0), (2.0, 4.0), (1.0, 2.0)]
+BREAKEVEN_R = [0.5, 1.0]   # move the stop to entry after the trade is up this many R
 
 
-def trades(x, signal, stop_atr, target_atr):
-    """Like scanner.simulate, but returns (entry date, R) pairs."""
+def trades(x, signal, stop_atr, target_atr, breakeven_r=None):
+    """Like scanner.simulate, but returns (entry date, R) pairs. With breakeven_r, the stop moves
+    up to the entry price once the high has gone that many R in the trade's favour."""
     c, h, l, atr = x.close.values, x.high.values, x.low.values, x.atr.values
     sig, dates = signal.fillna(False).values, x.index
     out, i, n = [], 0, len(c)
@@ -28,11 +30,14 @@ def trades(x, signal, stop_atr, target_atr):
             r, j = None, i + 1
             while j <= i + sc.MAX_HOLD:
                 if l[j] <= stop:
-                    r = -1.0
+                    r = (stop - entry) / risk
                     break
                 if h[j] >= target:
                     r = target_atr / stop_atr
                     break
+                # Checked after today's bar so the move only protects from tomorrow on.
+                if breakeven_r and h[j] >= entry + breakeven_r * risk:
+                    stop = max(stop, entry)
                 j += 1
             if r is None:
                 j = i + sc.MAX_HOLD
@@ -71,6 +76,9 @@ def main():
             for st, tg in STOP_TARGETS:
                 for d, r in trades(x, sig, st, tg):
                     rows.append((name, f"{st:g}/{tg:g} ATR", d, r, bool(spy_up.get(d, True))))
+            for be in BREAKEVEN_R:
+                for d, r in trades(x, sig, sc.STOP_ATR, sc.TARGET_ATR, be):
+                    rows.append((name, f"2/3 +BE@{be:g}R", d, r, bool(spy_up.get(d, True))))
     df = pd.DataFrame(rows, columns=["setup", "stops", "date", "r", "spyUp"])
 
     for setup, g in df.groupby("setup"):

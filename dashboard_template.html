@@ -106,13 +106,78 @@ details summary { cursor: pointer; color: var(--fg2); }
     <button class="btn small" id="rescan">Rescan now</button>
   </div>
 
-  <div class="card note"><b>Read this first.</b> Nothing can tell you for certain where a stock will go. The purple shaded
-  area on each trade-plan chart is the range of what actually happened in the 20 trading days after past cases of the same
-  setup: half of outcomes landed in the darker band, 80% in the lighter band. It's a range of outcomes, not a forecast.</div>
+  <section class="card" id="paper" hidden style="margin-top:16px">
+    <div class="head">
+      <h2 style="margin:0">My paper account <span class="badge">Fake money</span></h2>
+      <div class="row" style="gap:8px;align-items:center">
+        <span class="fg2" style="font-size:14px">Auto-trader <span class="badge" id="botBadge">Off</span></span>
+        <button class="btn primary small" id="botToggle">Turn on</button>
+        <button class="btn small" id="botRun" title="Check today's setups again with the current settings">Run bot now</button>
+      </div>
+    </div>
+    <div class="tiles" id="acctTiles"></div>
+    <h2 style="margin-top:20px">Positions</h2>
+    <div class="scroll"><table id="positions"></table></div>
+    <div class="msg" id="paperMsg"></div>
+    <h2 style="margin-top:8px">What the bot did</h2>
+    <div class="log" id="log"></div>
+
+    <details style="margin-top:16px"><summary>Account value chart</summary>
+      <div id="eqChart" class="chart" style="height:240px;margin-top:10px"></div>
+      <p class="mut" id="eqEmpty" style="font-size:13px">The line fills in every 5 minutes while the market is open.</p>
+    </details>
+    <details style="margin-top:12px"><summary>Buy a stock yourself</summary>
+      <div class="ticket" style="border-top:0;padding-top:0">
+        <label>Ticker<input id="tTicker" placeholder="AAPL" autocomplete="off"></label>
+        <label>Shares<input id="tShares" type="number" min="1" step="1"></label>
+        <label>Stop loss ($, optional)<input id="tStop" type="number" step="0.01"></label>
+        <label>Take profit ($, optional)<input id="tTarget" type="number" step="0.01"></label>
+        <button class="btn primary" id="tBuy">Paper buy</button>
+      </div>
+    </details>
+    <details style="margin-top:12px"><summary>Closed trades</summary>
+      <div class="scroll"><table id="closed"></table></div>
+    </details>
+    <details style="margin-top:12px"><summary>Live results by setup</summary>
+      <div class="scroll"><table id="liveStats"></table></div>
+      <p class="mut" style="font-size:13px">A handful of trades tells you very little; it takes dozens before live results mean much.</p>
+    </details>
+    <details style="margin-top:12px"><summary>Bot settings</summary>
+        <p class="fg2" style="font-size:14px">Once per trading day at 9:45 ET the bot buys the best setups from the latest
+          scan, sized so hitting the stop loses the risk % below, and skips any stock that has already run away from the planned entry.
+          Stops and targets are then managed automatically.</p>
+        <div class="row">
+          <label>Risk per trade (%)<input id="bRisk" type="number" step="0.25" min="0.1" max="5"></label>
+          <label>Max positions<input id="bMax" type="number" step="1" min="1" max="30"></label>
+          <label>Max size per stock (%)<input id="bSize" type="number" step="5" min="1" max="100"></label>
+          <label>Min win rate (%)<input id="bWin" type="number" step="1" min="0" max="100"></label>
+          <label>Min avg result (R)<input id="bExp" type="number" step="0.01" min="-1" max="2"></label>
+          <label>Max chase (ATR)<input id="bChase" type="number" step="0.25" min="0" max="5"></label>
+          <label>Skip if earnings within (days)<input id="bEarn" type="number" step="1" min="0" max="60"></label>
+          <label style="flex-direction:row;align-items:center;gap:8px;color:var(--fg2);font-size:14px">
+            <input id="bTrend" type="checkbox" style="width:auto"> Only buy when the S&amp;P 500 is in an uptrend</label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn" id="botSave">Save settings</button>
+          <button class="btn" id="reset">Reset account</button>
+        </div>
+        <div class="msg" id="botMsg"></div>
+    </details>
+    <p class="mut" style="font-size:13px;margin-bottom:0">Orders fill at the latest Yahoo Finance price plus 0.05% slippage. Stops and
+      targets are checked every 30 seconds during market hours. Nothing is sent to a real broker.</p>
+  </section>
+
+  <div class="grid">
+    <div>
+      <h2 style="margin-top:4px">Today's setups <span class="mut" id="count"></span></h2>
+      <div class="list" id="list" role="listbox" aria-label="Signals"></div>
+    </div>
+    <div class="card" id="detail"></div>
+  </div>
 
   <section class="card">
     <div class="head">
-      <h2 style="margin:0">Market outlook: S&amp;P 500 (SPY)</h2>
+      <h2 style="margin:0">Market: S&amp;P 500 (SPY)</h2>
       <div class="tabs" role="tablist" data-group="spy">
         <button role="tab" data-view="plan">Outlook</button>
         <button role="tab" data-view="rt">Real-time</button>
@@ -131,81 +196,18 @@ details summary { cursor: pointer; color: var(--fg2); }
     <div data-pane="spy-live" hidden><div class="chartbox"><div id="spyTv" class="tv small"></div></div></div>
   </section>
 
-  <section class="card" id="paper" hidden>
-    <div class="head">
-      <h2 style="margin:0">Paper trading <span class="badge">Fake money</span></h2>
-      <button class="btn small" id="reset">Reset account</button>
-    </div>
-    <div class="tiles" id="acctTiles"></div>
-    <div class="cols2">
-      <div>
-        <h2 style="margin-top:20px">Account value</h2>
-        <div id="eqChart" class="chart" style="height:240px"></div>
-        <p class="mut" id="eqEmpty" style="font-size:13px">The line fills in every 5 minutes while the market is open.</p>
-      </div>
-      <div>
-        <h2 style="margin-top:20px">Auto-trader <span class="badge" id="botBadge">Off</span></h2>
-        <p class="fg2" style="margin-top:0;font-size:14px">Once per trading day at 9:45 ET it buys the best setups from the latest
-          scan, sized so hitting the stop loses the risk % below, and skips any stock that has already run away from the planned entry.
-          Your stops and targets are then managed automatically.</p>
-        <div class="row">
-          <label>Risk per trade (%)<input id="bRisk" type="number" step="0.25" min="0.1" max="5"></label>
-          <label>Max positions<input id="bMax" type="number" step="1" min="1" max="30"></label>
-          <label>Max size per stock (%)<input id="bSize" type="number" step="5" min="1" max="100"></label>
-          <label>Min win rate (%)<input id="bWin" type="number" step="1" min="0" max="100"></label>
-          <label>Min avg result (R)<input id="bExp" type="number" step="0.01" min="-1" max="2"></label>
-          <label>Max chase (ATR)<input id="bChase" type="number" step="0.25" min="0" max="5"></label>
-          <label>Skip if earnings within (days)<input id="bEarn" type="number" step="1" min="0" max="60"></label>
-          <label style="flex-direction:row;align-items:center;gap:8px;color:var(--fg2);font-size:14px">
-            <input id="bTrend" type="checkbox" style="width:auto"> Only buy when the S&amp;P 500 is in an uptrend</label>
-        </div>
-        <div class="row" style="margin-top:12px">
-          <button class="btn primary" id="botToggle">Turn on</button>
-          <button class="btn" id="botSave">Save settings</button>
-        </div>
-        <div class="msg" id="botMsg"></div>
-      </div>
-    </div>
-    <h2 style="margin-top:20px">Open positions</h2>
-    <div class="scroll"><table id="positions"></table></div>
-    <div class="ticket">
-      <label>Ticker<input id="tTicker" placeholder="AAPL" autocomplete="off"></label>
-      <label>Shares<input id="tShares" type="number" min="1" step="1"></label>
-      <label>Stop loss ($, optional)<input id="tStop" type="number" step="0.01"></label>
-      <label>Take profit ($, optional)<input id="tTarget" type="number" step="0.01"></label>
-      <button class="btn primary" id="tBuy">Paper buy</button>
-    </div>
-    <div class="msg" id="paperMsg"></div>
-    <details style="margin-top:12px"><summary>Closed trades</summary>
-      <div class="scroll"><table id="closed"></table></div>
-    </details>
-    <details style="margin-top:12px"><summary>Live results by setup</summary>
-      <div class="scroll"><table id="liveStats"></table></div>
-      <p class="mut" style="font-size:13px">Compare these with the backtest numbers at the bottom of the page. A handful of trades
-        tells you very little; it takes dozens before live results mean much.</p>
-    </details>
-    <details style="margin-top:12px" open><summary>Activity log</summary>
-      <div class="log" id="log"></div>
-    </details>
-    <p class="mut" style="font-size:13px;margin-bottom:0">Orders fill at the latest Yahoo Finance price. During market hours, stops and
-      targets are checked every 30 seconds, so a fast move can fill past your level. Nothing is sent to a real broker.</p>
-  </section>
-
-  <div class="grid">
-    <div>
-      <h2 style="margin-top:4px">Today's setups <span class="mut" id="count"></span></h2>
-      <div class="list" id="list" role="listbox" aria-label="Signals"></div>
-    </div>
-    <div class="card" id="detail"></div>
-  </div>
-
   <section class="card">
-    <h2>How each setup has done across every stock</h2>
-    <div class="scroll"><table id="setups"></table></div>
-    <p class="mut" style="font-size:13px;margin-bottom:0">Backtests ignore commissions, slippage and gaps past the stop, and use
-    today's index members, so real results will be somewhat worse. "Avg result" is in R: 1R = the amount risked (entry minus stop).
-    These edges have shrunk in recent years, so each signal's win rate and average result are based on the recent period.</p>
+    <details><summary><b>How each setup has done in backtests</b></summary>
+      <div class="scroll"><table id="setups"></table></div>
+      <p class="mut" style="font-size:13px;margin-bottom:0">Backtests ignore commissions, slippage and gaps past the stop, and use
+      today's index members, so real results will be somewhat worse. "Avg result" is in R: 1R = the amount risked (entry minus stop).
+      These edges have shrunk in recent years, so each signal's win rate and average result are based on the recent period.</p>
+    </details>
   </section>
+
+  <p class="mut" style="font-size:13px;margin-top:16px">Nothing here can tell you for certain where a stock will go. Purple shading on a
+    trade-plan chart shows what happened in the 20 days after past cases of the same setup (darker: half of outcomes; lighter: 80%).
+    It's a range of outcomes, not a forecast.</p>
 </main>
 
 <script>
@@ -218,7 +220,7 @@ const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
 const rr = v => v == null ? "–" : (v >= 0 ? "+" : "") + v.toFixed(2) + "R";
 const view = { spy: "plan", sig: "plan" };
 try { Object.assign(view, JSON.parse(localStorage.getItem("views") || "{}")); } catch {}
-let selected = 0, charts = [];
+let selected = 0, charts = [], resizeSignal = null;
 
 // Solid blend of two hex colors (the chart library needs opaque fills for the shaded bands).
 function mix(a, b, t) {
@@ -495,12 +497,10 @@ function renderDetail() {
     </details>`;
   const acct = $("acct"), rp = $("riskPct");
   let saved = {};
-  try { saved = JSON.parse(localStorage.getItem("sizing") || "{}"); } catch {}
-  acct.value = saved.acct ?? 10000; rp.value = saved.riskPct ?? 1;
-  if (saved.acct == null && paper) acct.value = Math.round(paper.equity);
+  try { saved = JSON.parse(localStorage.getItem("sizing2") || "{}"); } catch {}
+  acct.value = saved.acct ?? (paper ? Math.round(paper.equity) : 10000); rp.value = saved.riskPct ?? 1;
   const size = () => {
     const a = +acct.value, r = +rp.value;
-    try { localStorage.setItem("sizing", JSON.stringify({ acct: a, riskPct: r })); } catch {}
     const shares = Math.floor(a * r / 100 / risk);
     $("sigBuy").textContent = `Paper buy ${Math.max(shares, 0)} shares`;
     $("sigBuy").disabled = shares <= 0;
@@ -510,7 +510,13 @@ function renderDetail() {
          If target hit: <span class="pos">+${money(shares * reward)}</span>.`
       : `Risk amount is smaller than one share's risk (${money(risk)}).`;
   };
-  acct.oninput = rp.oninput = size; size();
+  // Remember only what you type; the paper balance is used until then.
+  acct.oninput = rp.oninput = () => {
+    try { localStorage.setItem("sizing2", JSON.stringify({ acct: +acct.value, riskPct: +rp.value })); } catch {}
+    size();
+  };
+  resizeSignal = size;
+  size();
   makeChart($("sigChart"), $("sigReadout"), s, [[s.entry, css("--entry"), "Buy"], [s.stop, css("--down"), "Stop"], [s.target, css("--up"), "Target"]]);
 }
 
@@ -568,10 +574,9 @@ function renderPaper(st) {
     ? st.equity - st.dayStart.equity : null;
   $("acctTiles").innerHTML = `
     <div class="tile"><div class="k">Account value</div><div class="v">${money(st.equity)}</div>
-      <div class="s ${ret >= 0 ? "pos" : "neg"}">${ret >= 0 ? "+" : ""}${(ret * 100).toFixed(2)}% since start</div></div>
+      <div class="s"><span class="${ret >= 0 ? "pos" : "neg"}">${ret >= 0 ? "+" : ""}${(ret * 100).toFixed(2)}%</span> since start · ${money(st.cash)} cash</div></div>
     <div class="tile"><div class="k">Today</div><div class="v ${day == null ? "" : day >= 0 ? "pos" : "neg"}">${day == null ? "–" : sign(day)}</div>
       <div class="s">${day == null ? "Starts at the open" : ((day / st.dayStart.equity) * 100).toFixed(2) + "% today"}</div></div>
-    <div class="tile"><div class="k">Cash</div><div class="v">${money(st.cash)}</div><div class="s">Started with ${money(st.startCash)}</div></div>
     <div class="tile"><div class="k">Open P&amp;L</div><div class="v ${st.openPnl >= 0 ? "pos" : "neg"}">${sign(st.openPnl)}</div><div class="s">${st.positions.length} open</div></div>
     <div class="tile"><div class="k">Closed P&amp;L</div><div class="v ${st.realizedPnl >= 0 ? "pos" : "neg"}">${sign(st.realizedPnl)}</div>
       <div class="s">${st.closed.length} trades, ${st.closed.length ? pct(st.closed.filter(c => c.pnl > 0).length / st.closed.length) : "–"} won</div></div>`;
@@ -650,11 +655,23 @@ async function saveBot(extra = {}) {
       minWin: +$("bWin").value / 100, minExp: +$("bExp").value, maxChaseAtr: +$("bChase").value, earningsDays: +$("bEarn").value,
       onlyUptrend: $("bTrend").checked, ...extra });
     say($("botMsg"), "Saved.", true);
-  } catch (e) { say($("botMsg"), e.message, false); }
+  } catch (e) { say($("botMsg"), e.message, false); say($("paperMsg"), e.message, false); }
   refresh();
 }
 $("botSave").onclick = () => saveBot();
-$("botToggle").onclick = () => saveBot({ enabled: !(paper && paper.bot.enabled) });
+$("botRun").onclick = async () => {
+  $("botRun").disabled = true;
+  say($("paperMsg"), "Checking today's setups…", true);
+  try { const r = await api("/api/botrun", {}); say($("paperMsg"), r.summary, true); }
+  catch (e) { say($("paperMsg"), e.message, false); }
+  $("botRun").disabled = false;
+  refresh();
+};
+$("botToggle").onclick = () => {
+  const on = paper && paper.bot.enabled;
+  if (on && !confirm("Turn the auto-trader off? It won't buy new setups until you turn it back on. (Open positions still keep their stops and targets.)")) return;
+  saveBot({ enabled: !on });
+};
 
 function renderStatus(st) {
   $("mktDot").className = "dot" + (st.marketOpen ? " on" : "");
@@ -676,6 +693,10 @@ async function refresh() {
     // Show the Paper buy buttons. A full render() here would rebuild the charts and jump the page to the top.
     if (first) {
       document.querySelectorAll("[data-paper]").forEach(e => e.hidden = false);
+      // Size the Paper buy button from the real paper balance unless you've typed your own account size.
+      let typed = false;
+      try { typed = JSON.parse(localStorage.getItem("sizing2") || "{}").acct != null; } catch {}
+      if (!typed && $("acct") && resizeSignal) { $("acct").value = Math.round(st.equity); resizeSignal(); }
       for (const g of ["spy", "sig"]) if (view[g] === "rt") setView(g, "rt");   // now that the server is known to be there
     }
   } catch { /* opened as a plain file: no paper trading */ }

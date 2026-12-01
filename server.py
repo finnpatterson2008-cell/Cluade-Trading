@@ -297,7 +297,7 @@ def run_bot(acct):
         t, px = s["ticker"], prices.get(s["ticker"])
         why = None
         if s["win"] < bot["minWin"]:
-            why = f"win rate {s['win']:.0%} below {bot['minWin']:.0%}"
+            why = f"win rate {s['win']:.1%} below {bot['minWin']:.1%}"
         elif s["exp"] <= bot["minExp"]:
             why = f"avg result {s['exp']:+.2f}R not above {bot['minExp']:+.2f}R"
         elif px is None:
@@ -463,7 +463,8 @@ class Handler(SimpleHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
             route = {"/api/buy": self.buy, "/api/close": self.close, "/api/update": self.update,
-                     "/api/reset": self.reset, "/api/rescan": self.rescan, "/api/bot": self.bot}.get(self.path)
+                     "/api/reset": self.reset, "/api/rescan": self.rescan, "/api/bot": self.bot,
+                     "/api/botrun": self.botrun}.get(self.path)
             if not route:
                 return self.send_error(404)
             return route(body)
@@ -528,6 +529,19 @@ class Handler(SimpleHTTPRequestHandler):
     def rescan(self, b):
         threading.Thread(target=run_scan, daemon=True).start()
         return self.send_json({"ok": True})
+
+    def botrun(self, b):
+        """Re-check today's setups now (e.g. after changing settings). Already-held stocks are skipped."""
+        if not market_open():
+            raise ValueError("The market is closed; the bot runs during market hours")
+        with lock:
+            acct = load()
+            n = len(acct["log"])
+            run_bot(acct)
+            new = acct["log"][:len(acct["log"]) - n]
+            save(acct)
+        msg = new[0]["msg"].replace("Bot: ", "") if new else "nothing to do"
+        return self.send_json({"ok": True, "summary": msg[:1].upper() + msg[1:] + ". Details are in the log below."})
 
     def bot(self, b):
         """Change auto-trader settings. Numbers are range-checked so a typo can't bet the account."""
