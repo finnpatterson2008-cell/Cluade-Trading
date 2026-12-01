@@ -82,6 +82,15 @@ details summary { cursor: pointer; color: var(--fg2); }
 .msg { font-size: 14px; min-height: 1.5em; margin-top: 8px; }
 .ticket { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .ticket input { width: 120px; }
+.cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
+.cols2 > * { min-width: 0; }
+@media (max-width: 900px) { .cols2 { grid-template-columns: 1fr; } }
+.cols2 input { width: 120px; }
+.log { max-height: 260px; overflow-y: auto; font-size: 13px; font-variant-numeric: tabular-nums; border: 1px solid var(--line); border-radius: 10px; }
+.log div { padding: 6px 10px; border-bottom: 1px solid var(--line); }
+.log div:last-child { border-bottom: 0; }
+.log .t { color: var(--mut); margin-right: 8px; }
+.badge.on { color: var(--up); border-color: var(--up); }
 .badge { font-size: 12px; padding: 1px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--fg2); }
 </style>
 </head>
@@ -121,6 +130,31 @@ details summary { cursor: pointer; color: var(--fg2); }
       <button class="btn small" id="reset">Reset account</button>
     </div>
     <div class="tiles" id="acctTiles"></div>
+    <div class="cols2">
+      <div>
+        <h2 style="margin-top:20px">Account value</h2>
+        <div id="eqChart" class="chart" style="height:240px"></div>
+        <p class="mut" id="eqEmpty" style="font-size:13px">The line fills in every 5 minutes while the market is open.</p>
+      </div>
+      <div>
+        <h2 style="margin-top:20px">Auto-trader <span class="badge" id="botBadge">Off</span></h2>
+        <p class="fg2" style="margin-top:0;font-size:14px">Once per trading day at 9:45 ET it buys the best setups from the latest
+          scan, sized so hitting the stop loses the risk % below, and skips any stock that has already run away from the planned entry.
+          Your stops and targets are then managed automatically.</p>
+        <div class="row">
+          <label>Risk per trade (%)<input id="bRisk" type="number" step="0.25" min="0.1" max="5"></label>
+          <label>Max positions<input id="bMax" type="number" step="1" min="1" max="30"></label>
+          <label>Max size per stock (%)<input id="bSize" type="number" step="5" min="1" max="100"></label>
+          <label>Min win rate (%)<input id="bWin" type="number" step="1" min="0" max="100"></label>
+          <label>Max chase (ATR)<input id="bChase" type="number" step="0.25" min="0" max="5"></label>
+        </div>
+        <div class="row" style="margin-top:12px">
+          <button class="btn primary" id="botToggle">Turn on</button>
+          <button class="btn" id="botSave">Save settings</button>
+        </div>
+        <div class="msg" id="botMsg"></div>
+      </div>
+    </div>
     <h2 style="margin-top:20px">Open positions</h2>
     <div class="scroll"><table id="positions"></table></div>
     <div class="ticket">
@@ -133,6 +167,14 @@ details summary { cursor: pointer; color: var(--fg2); }
     <div class="msg" id="paperMsg"></div>
     <details style="margin-top:12px"><summary>Closed trades</summary>
       <div class="scroll"><table id="closed"></table></div>
+    </details>
+    <details style="margin-top:12px"><summary>Live results by setup</summary>
+      <div class="scroll"><table id="liveStats"></table></div>
+      <p class="mut" style="font-size:13px">Compare these with the backtest numbers at the bottom of the page. A handful of trades
+        tells you very little; it takes dozens before live results mean much.</p>
+    </details>
+    <details style="margin-top:12px" open><summary>Activity log</summary>
+      <div class="log" id="log"></div>
     </details>
     <p class="mut" style="font-size:13px;margin-bottom:0">Orders fill at the latest Yahoo Finance price. During market hours, stops and
       targets are checked every 30 seconds, so a fast move can fill past your level. Nothing is sent to a real broker.</p>
@@ -413,7 +455,7 @@ function renderPaper(st) {
       <div class="s">${st.closed.length} trades, ${st.closed.length ? pct(st.closed.filter(c => c.pnl > 0).length / st.closed.length) : "–"} won</div></div>`;
   $("positions").innerHTML = st.positions.length
     ? `<tr><th>Ticker</th><th>Shares</th><th>Bought at</th><th>Now</th><th>P&amp;L</th><th>Stop</th><th>Target</th><th></th></tr>` +
-      st.positions.map(p => `<tr><td><b>${p.ticker}</b></td><td>${p.shares}</td><td>${money(p.entry)}</td><td>${money(p.last)}</td>
+      st.positions.map(p => `<tr><td><b>${p.ticker}</b>${p.by === "bot" ? ` <span class="badge">bot</span>` : ""}</td><td>${p.shares}</td><td>${money(p.entry)}</td><td>${money(p.last)}</td>
         <td class="${p.pnl >= 0 ? "pos" : "neg"}">${sign(p.pnl)} (${((p.last / p.entry - 1) * 100).toFixed(2)}%)</td>
         <td class="neg">${p.stop ? money(p.stop) : "–"}</td><td class="pos">${p.target ? money(p.target) : "–"}</td>
         <td><button class="btn small" data-close="${p.id}">Sell</button></td></tr>`).join("")
@@ -429,7 +471,62 @@ function renderPaper(st) {
       st.closed.map(c => `<tr><td><b>${c.ticker}</b></td><td>${c.shares}</td><td>${money(c.entry)}</td><td>${money(c.exit)}</td>
         <td class="${c.pnl >= 0 ? "pos" : "neg"}">${sign(c.pnl)}</td><td>${c.reason}</td><td class="mut">${c.closed.slice(0, 16).replace("T", " ")}</td></tr>`).join("")
     : `<tr><td class="mut">No closed trades yet.</td></tr>`;
+  $("liveStats").innerHTML = st.stats.length
+    ? `<tr><th>Setup</th><th>Trades</th><th>Win rate</th><th>Avg result</th><th>P&amp;L</th></tr>` +
+      st.stats.map(s => `<tr><td>${s.setup}</td><td>${s.trades}</td><td>${pct(s.win)}</td><td>${rr(s.avgR)}</td>
+        <td class="${s.pnl >= 0 ? "pos" : "neg"}">${sign(s.pnl)}</td></tr>`).join("")
+    : `<tr><td class="mut">No closed trades yet.</td></tr>`;
+  const esc = t => t.replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" })[c]);
+  $("log").innerHTML = st.log.length
+    ? st.log.map(l => `<div><span class="t">${l.t.slice(5, 16).replace("T", " ")}</span>${esc(l.msg)}</div>`).join("")
+    : `<div class="mut">Nothing yet.</div>`;
+  renderBot(st.bot);
+  renderEquity(st);
 }
+
+let botFormFilled = false;
+function renderBot(b) {
+  $("botBadge").textContent = b.enabled ? "On" : "Off";
+  $("botBadge").className = "badge" + (b.enabled ? " on" : "");
+  $("botToggle").textContent = b.enabled ? "Turn off" : "Turn on";
+  $("botToggle").className = "btn" + (b.enabled ? "" : " primary");
+  if (!botFormFilled) {   // don't overwrite what you're typing on every refresh
+    $("bRisk").value = b.riskPct; $("bMax").value = b.maxPositions; $("bSize").value = b.maxPositionPct;
+    $("bWin").value = Math.round(b.minWin * 100); $("bChase").value = b.maxChaseAtr;
+    botFormFilled = true;
+  }
+}
+
+let eqChart = null, eqSeries = null;
+function renderEquity(st) {
+  const pts = [...new Map(st.equityHistory.map(p => [Math.floor(Date.parse(p.t) / 1000), p.v])).entries()]
+    .sort((a, b) => a[0] - b[0]).map(([time, value]) => ({ time, value }));
+  $("eqEmpty").hidden = pts.length > 1;
+  if (!eqChart) {
+    eqChart = LightweightCharts.createChart($("eqChart"), {
+      autoSize: true,
+      layout: { background: { color: css("--card") }, textColor: css("--fg2"), fontSize: 12, fontFamily: "system-ui, sans-serif" },
+      grid: { vertLines: { visible: false }, horzLines: { color: css("--grid") } },
+      rightPriceScale: { borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true },
+      handleScroll: { mouseWheel: false }, handleScale: { mouseWheel: false },
+      localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) },
+    });
+    eqSeries = eqChart.addAreaSeries({ lineColor: css("--entry"), lineWidth: 2,
+      topColor: mix(css("--entry"), css("--card"), .25), bottomColor: css("--card"), priceLineVisible: false });
+  }
+  eqSeries.setData(pts);
+}
+
+async function saveBot(extra = {}) {
+  try {
+    await api("/api/bot", { riskPct: +$("bRisk").value, maxPositions: +$("bMax").value, maxPositionPct: +$("bSize").value,
+      minWin: +$("bWin").value / 100, maxChaseAtr: +$("bChase").value, ...extra });
+    say($("botMsg"), "Saved.", true);
+  } catch (e) { say($("botMsg"), e.message, false); }
+  refresh();
+}
+$("botSave").onclick = () => saveBot();
+$("botToggle").onclick = () => saveBot({ enabled: !(paper && paper.bot.enabled) });
 
 function renderStatus(st) {
   $("mktDot").className = "dot" + (st.marketOpen ? " on" : "");

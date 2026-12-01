@@ -1,16 +1,21 @@
 """
-Always-on dashboard server with paper trading.
+Always-on dashboard server with paper trading and an auto-trader.
 
     python server.py        then open http://localhost:8765
 
 - Serves dashboard.html and re-runs scanner.py after every market close, so the
   setups are always for the latest trading day.
 - Paper trading: a fake-money account (paper_account.json). Buys and sells fill at
-  the latest Yahoo Finance price. Every 30 seconds during market hours open
-  positions are checked and closed automatically at their stop, target, or after
-  the max holding period.
+  the latest Yahoo Finance price plus simulated slippage. Every 30 seconds during
+  market hours open positions are checked and closed at their stop, target, or
+  after the max holding period.
+- Auto-trader (off by default): once per trading day, shortly after the open, it
+  buys the best-scoring setups from the latest scan, sized so a stop-out loses a
+  fixed % of the account, skipping any setup whose price has already run away
+  from the planned entry.
 Fills are simulated: no real orders are ever sent anywhere.
 """
+import csv
 import datetime as dt
 import json
 import os
@@ -32,11 +37,25 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 8765
 ACCOUNT_FILE = os.path.join(HERE, "paper_account.json")
 SCAN_FILE = os.path.join(HERE, "last_scan.json")
+SIGNALS_FILE = os.path.join(HERE, "signals.csv")
 START_CASH = 100_000.0
 MAX_HOLD = 20              # trading days, same as scanner.py
 CHECK_EVERY = 30           # seconds between stop/target checks
+SLIPPAGE = 0.0005          # 0.05% worse fill on every buy and sell
+BOT_START = dt.time(9, 45) # let the opening auction settle before the bot buys
 ET = ZoneInfo("America/New_York")
 TICKER_RE = re.compile(r"^[A-Z][A-Z.\-]{0,9}$")
+
+DEFAULT_BOT = {
+    "enabled": False,
+    "riskPct": 1.0,          # % of account lost if a trade hits its stop
+    "maxPositions": 8,
+    "maxPositionPct": 20.0,  # cap on one position's size, % of account
+    "minWin": 0.44,          # skip setups whose blended historical win rate is below this
+    "minExp": 0.0,           # ...or whose average result (R) is at or below this
+    "maxChaseAtr": 0.5,      # skip if price is already this many ATRs above the planned entry
+    "lastRunDay": None,
+}
 
 lock = threading.Lock()
 scan_state = {"running": False, "lastRun": None, "error": None}
@@ -45,6 +64,10 @@ scan_state = {"running": False, "lastRun": None, "error": None}
 # ---------------------------------------------------------------- market clock
 def now_et():
     return dt.datetime.now(ET)
+
+
+def stamp():
+    return now_et().isoformat(timespec="seconds")
 
 
 def market_open(t=None):
@@ -92,31 +115,66 @@ def quotes(tickers):
 
 
 # ---------------------------------------------------------------- account
+def new_account(cash, bot=None):
+    return {"startCash": cash, "cash": cash, "positions": [], "closed": [], "equity": [],
+            "bot": {**DEFAULT_BOT, **(bot or {}), "lastRunDay": None}, "log": []}
+
+
 def load():
     try:
         with open(ACCOUNT_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            acct = json.load(f)
     except FileNotFoundError:
-        return new_account(START_CASH)
-
-
-def new_account(cash):
-    return {"startCash": cash, "cash": cash, "positions": [], "closed": [], "equity": []}
+        acct = new_account(START_CASH)
+    acct["bot"] = {**DEFAULT_BOT, **acct.get("bot", {})}
+    acct.setdefault("log", [])
+    return acct
 
 
 def save(acct):
     tmp = ACCOUNT_FILE + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(acct, f, indent=1)
-    os.replace(tmp, ACCOUNT_FILE)
+    # OneDrive or antivirus can briefly lock the file; retry instead of crashing.
+    for attempt in range(10):
+        try:
+            os.replace(tmp, ACCOUNT_FILE)
+            return
+        except PermissionError:
+            time.sleep(0.2 * (attempt + 1))
+    raise PermissionError(f"Couldn't save {ACCOUNT_FILE}")
 
 
-def close_position(acct, pos, price, reason):
+def log(acct, msg):
+    acct["log"].insert(0, {"t": stamp(), "msg": msg})
+    del acct["log"][300:]
+    print(f"[{now_et():%H:%M:%S}] {msg}")
+
+
+def open_position(acct, ticker, shares, px, stop, target, setup=None, by="you"):
+    fill = round(px * (1 + SLIPPAGE), 2)
+    cost = shares * fill
+    if cost > acct["cash"]:
+        raise ValueError(f"Not enough cash: need ${cost:,.2f}, have ${acct['cash']:,.2f}")
+    acct["cash"] -= cost
+    pos = {"id": uuid.uuid4().hex[:8], "ticker": ticker, "shares": shares, "entry": fill,
+           "stop": stop, "target": target, "setup": setup, "by": by, "opened": stamp()}
+    acct["positions"].append(pos)
+    log(acct, f"BUY {shares} {ticker} @ ${fill:,.2f}" + (f" (stop ${stop:,.2f}, target ${target:,.2f})" if stop and target else "")
+        + f" by {by}")
+    return pos
+
+
+def close_position(acct, pos, px, reason):
+    fill = round(px * (1 - SLIPPAGE), 2)
     acct["positions"].remove(pos)
-    acct["cash"] += pos["shares"] * price
-    pnl = (price - pos["entry"]) * pos["shares"]
-    acct["closed"].insert(0, {**pos, "exit": round(price, 2), "closed": now_et().isoformat(timespec="seconds"),
-                              "reason": reason, "pnl": round(pnl, 2)})
+    acct["cash"] += pos["shares"] * fill
+    pnl = (fill - pos["entry"]) * pos["shares"]
+    risk = (pos["entry"] - pos["stop"]) * pos["shares"] if pos.get("stop") else None
+    acct["closed"].insert(0, {**pos, "exit": fill, "closed": stamp(), "reason": reason, "pnl": round(pnl, 2),
+                              "r": round(pnl / risk, 2) if risk else None})
+    log(acct, f"SELL {pos['shares']} {pos['ticker']} @ ${fill:,.2f}: {reason}, P&L {'+' if pnl >= 0 else '-'}${abs(pnl):,.2f}")
+    return fill
 
 
 def snapshot(acct, prices):
@@ -131,37 +189,121 @@ def snapshot(acct, prices):
         "startCash": acct["startCash"], "cash": round(acct["cash"], 2), "equity": round(equity, 2),
         "openPnl": round(sum(p["pnl"] for p in positions), 2),
         "realizedPnl": round(sum(c["pnl"] for c in acct["closed"]), 2),
-        "positions": positions, "closed": acct["closed"][:100], "equityHistory": acct["equity"][-500:],
+        "positions": positions, "closed": acct["closed"][:200], "equityHistory": acct["equity"][-2000:],
+        "bot": acct["bot"], "log": acct["log"][:100], "stats": stats(acct["closed"]),
     }
 
 
+def stats(closed):
+    """Live paper results per setup, so the strategy can be judged on its own trades."""
+    groups = {}
+    for c in closed:
+        groups.setdefault(c.get("setup") or "Manual", []).append(c)
+    out = []
+    for name, cs in groups.items():
+        rs = [c["r"] for c in cs if c.get("r") is not None]
+        out.append({"setup": name, "trades": len(cs), "win": sum(c["pnl"] > 0 for c in cs) / len(cs),
+                    "pnl": round(sum(c["pnl"] for c in cs), 2), "avgR": round(float(np.mean(rs)), 2) if rs else None})
+    return sorted(out, key=lambda s: -s["trades"])
+
+
+# ---------------------------------------------------------------- auto-trader
+def read_signals():
+    try:
+        with open(SIGNALS_FILE, encoding="utf-8") as f:
+            rows = list(csv.DictReader(f))
+    except FileNotFoundError:
+        return []
+    for r in rows:
+        for k in ("entry", "stop", "target", "atr", "win", "exp", "score"):
+            r[k] = float(r[k])
+    return sorted(rows, key=lambda r: -r["score"])
+
+
+def run_bot(acct):
+    """Buy today's best setups once per trading day. Caller holds the lock and saves."""
+    bot, today = acct["bot"], now_et().date().isoformat()
+    bot["lastRunDay"] = today
+    as_of = scanned_as_of()
+    if as_of is None or as_of < latest_close_date():
+        log(acct, f"Bot: scan is out of date (as of {as_of}), skipping today's entries")
+        return
+    held = {p["ticker"] for p in acct["positions"]}
+    candidates = [s for s in read_signals() if s["ticker"] not in held]
+    slots = bot["maxPositions"] - len(acct["positions"])
+    if slots <= 0:
+        log(acct, "Bot: already at max positions, no new entries")
+        return
+    if not candidates:
+        log(acct, "Bot: no new setups today")
+        return
+    prices = quotes([s["ticker"] for s in candidates])
+    equity = snapshot(acct, quotes(list(held)) if held else {})["equity"]
+    bought = 0
+    for s in candidates:
+        if bought >= slots:
+            break
+        t, px = s["ticker"], prices.get(s["ticker"])
+        why = None
+        if s["win"] < bot["minWin"]:
+            why = f"win rate {s['win']:.0%} below {bot['minWin']:.0%}"
+        elif s["exp"] <= bot["minExp"]:
+            why = f"avg result {s['exp']:+.2f}R not above {bot['minExp']:+.2f}R"
+        elif px is None:
+            why = "no price"
+        elif px <= s["stop"]:
+            why = f"price ${px:,.2f} already below stop"
+        elif px >= s["target"]:
+            why = f"price ${px:,.2f} already above target"
+        elif px - s["entry"] > bot["maxChaseAtr"] * s["atr"]:
+            why = f"price ${px:,.2f} ran {(px - s['entry']) / s['atr']:.1f} ATR past entry ${s['entry']:,.2f}"
+        if why:
+            log(acct, f"Bot: skip {t}: {why}")
+            continue
+        risk_per_share = px * (1 + SLIPPAGE) - s["stop"]
+        # Cap each position at an equal share of the account so the first few picks can't use up
+        # all the cash (1% risk with a ~5% stop is a 20% position, and 8 of those don't fit).
+        size_cap = min(bot["maxPositionPct"], 98 / bot["maxPositions"])
+        shares = int(min(equity * bot["riskPct"] / 100 / risk_per_share,
+                         equity * size_cap / 100 / px,
+                         acct["cash"] / (px * (1 + SLIPPAGE))))
+        if shares <= 0:
+            log(acct, f"Bot: skip {t}: not enough cash")
+            continue
+        open_position(acct, t, shares, px, s["stop"], s["target"], s["setup"], by="bot")
+        bought += 1
+    log(acct, f"Bot: done for today, {bought} new position{'s' if bought != 1 else ''}")
+
+
+# ---------------------------------------------------------------- monitor
 def monitor():
-    """Close positions at stop / target / time limit while the market is open."""
+    """During market hours: run the bot once a day, then enforce stops / targets / time limits."""
     last_equity_log = 0
     while True:
         try:
             if market_open():
                 with lock:
                     acct = load()
-                    if acct["positions"]:
-                        prices = quotes([p["ticker"] for p in acct["positions"]])
-                        today = now_et().date()
-                        for p in list(acct["positions"]):
-                            px = prices.get(p["ticker"])
-                            if px is None:
-                                continue
-                            held = np.busday_count(dt.date.fromisoformat(p["opened"][:10]), today)
-                            if p.get("stop") and px <= p["stop"]:
-                                close_position(acct, p, px, "Stop loss")
-                            elif p.get("target") and px >= p["target"]:
-                                close_position(acct, p, px, "Take profit")
-                            elif held >= MAX_HOLD:
-                                close_position(acct, p, px, f"Time exit ({MAX_HOLD} days)")
-                        if time.time() - last_equity_log > 300:
-                            snap = snapshot(acct, prices)
-                            acct["equity"].append({"t": now_et().isoformat(timespec="minutes"), "v": snap["equity"]})
-                            last_equity_log = time.time()
-                        save(acct)
+                    bot = acct["bot"]
+                    if bot["enabled"] and bot["lastRunDay"] != now_et().date().isoformat() and now_et().time() >= BOT_START:
+                        run_bot(acct)
+                    prices = quotes([p["ticker"] for p in acct["positions"]]) if acct["positions"] else {}
+                    today = now_et().date()
+                    for p in list(acct["positions"]):
+                        px = prices.get(p["ticker"])
+                        if px is None:
+                            continue
+                        held = np.busday_count(dt.date.fromisoformat(p["opened"][:10]), today)
+                        if p.get("stop") and px <= p["stop"]:
+                            close_position(acct, p, px, "Stop loss")
+                        elif p.get("target") and px >= p["target"]:
+                            close_position(acct, p, px, "Take profit")
+                        elif held >= MAX_HOLD:
+                            close_position(acct, p, px, f"Time exit ({MAX_HOLD} days)")
+                    if time.time() - last_equity_log > 300:
+                        acct["equity"].append({"t": stamp(), "v": snapshot(acct, prices)["equity"]})
+                        last_equity_log = time.time()
+                    save(acct)
         except Exception:
             traceback.print_exc()
         time.sleep(CHECK_EVERY)
@@ -187,7 +329,7 @@ def run_scan():
             scan_state["error"] = r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "scan failed"
             print(r.stderr)
     finally:
-        scan_state.update(running=False, lastRun=now_et().isoformat(timespec="seconds"))
+        scan_state.update(running=False, lastRun=stamp())
         print(f"[{now_et():%Y-%m-%d %H:%M}] scan finished, data as of {scanned_as_of()}")
 
 
@@ -230,12 +372,6 @@ class Handler(SimpleHTTPRequestHandler):
             as_of = scanned_as_of()
             return self.send_json({**snap, "marketOpen": market_open(),
                                    "scan": {**scan_state, "asOf": as_of.isoformat() if as_of else None}})
-        if self.path.startswith("/api/quote/"):
-            t = self.path.rsplit("/", 1)[1].upper()
-            if not TICKER_RE.match(t):
-                return self.send_json({"error": "Bad ticker"}, 400)
-            px = quotes([t.replace(".", "-")]).get(t.replace(".", "-"))
-            return self.send_json({"ticker": t, "price": px} if px else {"error": f"No price for {t}"}, 200 if px else 404)
         # Only serve the dashboard itself, not the account file or source.
         if self.path.split("?")[0] != "/dashboard.html":
             return self.send_error(404)
@@ -246,7 +382,7 @@ class Handler(SimpleHTTPRequestHandler):
             n = int(self.headers.get("Content-Length", 0))
             body = json.loads(self.rfile.read(n) or b"{}")
             route = {"/api/buy": self.buy, "/api/close": self.close, "/api/update": self.update,
-                     "/api/reset": self.reset, "/api/rescan": self.rescan}.get(self.path)
+                     "/api/reset": self.reset, "/api/rescan": self.rescan, "/api/bot": self.bot}.get(self.path)
             if not route:
                 return self.send_error(404)
             return route(body)
@@ -273,15 +409,9 @@ class Handler(SimpleHTTPRequestHandler):
             raise ValueError(f"Target {target:.2f} must be above the current price {px:.2f}")
         with lock:
             acct = load()
-            cost = shares * px
-            if cost > acct["cash"]:
-                raise ValueError(f"Not enough cash: need ${cost:,.2f}, have ${acct['cash']:,.2f}")
-            acct["cash"] -= cost
-            acct["positions"].append({"id": uuid.uuid4().hex[:8], "ticker": ticker, "shares": shares,
-                                      "entry": round(px, 2), "stop": stop, "target": target,
-                                      "setup": b.get("setup"), "opened": now_et().isoformat(timespec="seconds")})
+            pos = open_position(acct, ticker, shares, px, stop, target, b.get("setup"))
             save(acct)
-        return self.send_json({"ok": True, "price": round(px, 2), "marketOpen": market_open()})
+        return self.send_json({"ok": True, "price": pos["entry"], "marketOpen": market_open()})
 
     def close(self, b):
         with lock:
@@ -290,9 +420,9 @@ class Handler(SimpleHTTPRequestHandler):
             px = quotes([pos["ticker"]]).get(pos["ticker"])
             if px is None:
                 raise ValueError(f"Couldn't get a price for {pos['ticker']}")
-            close_position(acct, pos, px, "Closed by you")
+            fill = close_position(acct, pos, px, "Closed by you")
             save(acct)
-        return self.send_json({"ok": True, "price": round(px, 2)})
+        return self.send_json({"ok": True, "price": fill})
 
     def update(self, b):
         with lock:
@@ -308,12 +438,34 @@ class Handler(SimpleHTTPRequestHandler):
         if cash <= 0:
             raise ValueError("Starting cash must be positive")
         with lock:
-            save(new_account(cash))
+            bot = load()["bot"]
+            acct = new_account(cash, {**bot, "enabled": False})
+            log(acct, f"Account reset to ${cash:,.2f}")
+            save(acct)
         return self.send_json({"ok": True})
 
     def rescan(self, b):
         threading.Thread(target=run_scan, daemon=True).start()
         return self.send_json({"ok": True})
+
+    def bot(self, b):
+        """Change auto-trader settings. Numbers are range-checked so a typo can't bet the account."""
+        limits = {"riskPct": (0.1, 5), "maxPositions": (1, 30), "maxPositionPct": (1, 100),
+                  "minWin": (0, 1), "minExp": (-1, 2), "maxChaseAtr": (0, 5)}
+        with lock:
+            acct = load()
+            bot = acct["bot"]
+            for k, (lo, hi) in limits.items():
+                if k in b and b[k] is not None:
+                    v = float(b[k])
+                    if not lo <= v <= hi:
+                        raise ValueError(f"{k} must be between {lo} and {hi}")
+                    bot[k] = int(v) if k == "maxPositions" else v
+            if "enabled" in b and bool(b["enabled"]) != bot["enabled"]:
+                bot["enabled"] = bool(b["enabled"])
+                log(acct, "Bot turned " + ("ON" if bot["enabled"] else "OFF"))
+            save(acct)
+        return self.send_json({"ok": True, "bot": bot})
 
 
 def main():
