@@ -27,6 +27,7 @@ import time
 import traceback
 import uuid
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -119,6 +120,27 @@ def quotes(tickers):
             if not need:
                 break
     return fresh
+
+
+INTRADAY_PERIOD = {"1m": "2d", "5m": "5d", "15m": "1mo"}
+_intraday_cache = {}
+
+
+def intraday(ticker, interval):
+    """Regular-hours candles from Yahoo (about 20 seconds behind), cached 10 seconds.
+    Times are New York wall-clock seconds, which is what the dashboard's chart expects."""
+    key = (ticker, interval)
+    hit = _intraday_cache.get(key)
+    if hit and time.time() - hit[1] < 10:
+        return hit[0]
+    df = yf.download(ticker, period=INTRADAY_PERIOD[interval], interval=interval, progress=False,
+                     auto_adjust=False, multi_level_index=False).dropna()
+    wall = df.index.tz_convert(ET).tz_localize(None)
+    secs = ((wall - pd.Timestamp("1970-01-01")) // pd.Timedelta(seconds=1)).tolist()
+    bars = [{"time": t, "open": round(o, 2), "high": round(h, 2), "low": round(l, 2), "close": round(c, 2), "volume": int(v)}
+            for t, o, h, l, c, v in zip(secs, df.Open, df.High, df.Low, df.Close, df.Volume)]
+    _intraday_cache[key] = (bars, time.time())
+    return bars
 
 
 # ---------------------------------------------------------------- account
@@ -423,6 +445,14 @@ class Handler(SimpleHTTPRequestHandler):
             as_of = scanned_as_of()
             return self.send_json({**snap, "marketOpen": market_open(),
                                    "scan": {**scan_state, "asOf": as_of.isoformat() if as_of else None}})
+        if self.path.startswith("/api/intraday?"):
+            q = parse_qs(urlparse(self.path).query)
+            t = q.get("t", [""])[0].upper().replace(".", "-")
+            iv = q.get("i", ["1m"])[0]
+            if not TICKER_RE.match(t) or iv not in INTRADAY_PERIOD:
+                return self.send_json({"error": "Bad ticker or interval"}, 400)
+            bars = intraday(t, iv)
+            return self.send_json({"bars": bars} if bars else {"error": f"No intraday data for {t}"}, 200 if bars else 404)
         # Only serve the dashboard itself, not the account file or source.
         if self.path.split("?")[0] != "/dashboard.html":
             return self.send_error(404)

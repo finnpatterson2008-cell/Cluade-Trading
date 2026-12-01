@@ -82,6 +82,8 @@ details summary { cursor: pointer; color: var(--fg2); }
 .msg { font-size: 14px; min-height: 1.5em; margin-top: 8px; }
 .ticket { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line); }
 .ticket input { width: 120px; }
+.rtbar { display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; margin-top: 14px; font-size: 13px; }
+.ivs button { font-size: 13px; padding: 3px 10px; }
 .cols2 { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; }
 .cols2 > * { min-width: 0; }
 @media (max-width: 900px) { .cols2 { grid-template-columns: 1fr; } }
@@ -113,13 +115,18 @@ details summary { cursor: pointer; color: var(--fg2); }
       <h2 style="margin:0">Market outlook: S&amp;P 500 (SPY)</h2>
       <div class="tabs" role="tablist" data-group="spy">
         <button role="tab" data-view="plan">Outlook</button>
-        <button role="tab" data-view="live">Live chart</button>
+        <button role="tab" data-view="rt">Real-time</button>
+        <button role="tab" data-view="live">TradingView (15 min delay)</button>
       </div>
     </div>
     <div id="marketText" class="fg2" style="margin-top:10px"></div>
     <div data-pane="spy-plan">
       <div class="chartbox"><div class="readout" id="spyReadout"></div><div id="spyChart" class="chart small"></div></div>
       <div class="legend" id="spyLegend"></div>
+    </div>
+    <div data-pane="spy-rt" hidden>
+      <div class="rtbar"><span class="mut" id="spyRtStatus"></span><div class="tabs ivs" data-ivs="spy"></div></div>
+      <div class="chartbox"><div class="readout" id="spyRtReadout"></div><div id="spyRt" class="chart small"></div></div>
     </div>
     <div data-pane="spy-live" hidden><div class="chartbox"><div id="spyTv" class="tv small"></div></div></div>
   </section>
@@ -306,7 +313,91 @@ function setView(group, v) {
   try { localStorage.setItem("views", JSON.stringify(view)); } catch {}
   document.querySelectorAll(`[data-group="${group}"] button`).forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
   document.querySelectorAll(`[data-pane^="${group}-"]`).forEach(p => p.hidden = p.dataset.pane !== `${group}-${v}`);
-  if (v === "live") tradingView($(group === "spy" ? "spyTv" : "sigTv"), group === "spy" ? "SPY" : DATA.signals[selected].ticker);
+  const ticker = group === "spy" ? "SPY" : DATA.signals[selected] && DATA.signals[selected].ticker;
+  if (!ticker) return;
+  if (v === "live") tradingView($(group + "Tv"), ticker);
+  if (v === "rt") {
+    // If you hold it in the paper account, show your actual levels rather than the scan's plan.
+    const held = paper && paper.positions.find(p => p.ticker === ticker);
+    const s = held || DATA.signals[selected];
+    const levels = group === "spy" ? [] : [[s.entry, css("--entry"), held ? "Bought" : "Buy"],
+      ...(s.stop ? [[s.stop, css("--down"), "Stop"]] : []), ...(s.target ? [[s.target, css("--up"), "Target"]] : [])];
+    startLive(group, ticker, levels);
+  } else stopLive(group);
+}
+
+// ---------------------------------------------------------------- real-time chart (Yahoo 1-minute data via server.py)
+const live = {};
+const INTERVALS = ["1m", "5m", "15m"];
+let liveInterval = "1m";
+try { liveInterval = localStorage.getItem("liveInterval") || "1m"; } catch {}
+
+function stopLive(group) {
+  const l = live[group];
+  if (!l) return;
+  clearInterval(l.timer);
+  l.chart.remove();
+  delete live[group];
+}
+
+function startLive(group, ticker, levels) {
+  stopLive(group);
+  const status = $(group + "RtStatus"), readout = $(group + "RtReadout");
+  if (!paper) { status.textContent = "Real-time charts need the dashboard server: run python server.py and open http://localhost:8765"; return; }
+  const ivs = document.querySelector(`[data-ivs="${group}"]`);
+  ivs.innerHTML = INTERVALS.map(i => `<button data-iv="${i}" aria-selected="${i === liveInterval}">${i}</button>`).join("");
+  ivs.querySelectorAll("button").forEach(b => b.onclick = () => {
+    liveInterval = b.dataset.iv;
+    try { localStorage.setItem("liveInterval", liveInterval); } catch {}
+    startLive(group, ticker, levels);
+  });
+  const c = LightweightCharts.createChart($(group + "Rt"), {
+    autoSize: true,
+    layout: { background: { color: css("--card") }, textColor: css("--fg2"), fontSize: 13, fontFamily: "system-ui, sans-serif" },
+    grid: { vertLines: { visible: false }, horzLines: { color: css("--grid") } },
+    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.22 } },
+    timeScale: { borderVisible: false, timeVisible: true, secondsVisible: false, rightOffset: 4 },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    handleScroll: { mouseWheel: false }, handleScale: { mouseWheel: false },
+    localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { timeZone: "UTC", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET" },
+  });
+  const up = css("--up"), down = css("--down");
+  const vol = c.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, priceLineVisible: false, lastValueVisible: false });
+  c.priceScale("vol").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+  const candles = c.addCandlestickSeries({ upColor: up, downColor: down, borderVisible: false, wickUpColor: up, wickDownColor: down,
+    // Keep the stop and target on screen, not just the candles.
+    autoscaleInfoProvider: orig => {
+      const r = orig();
+      if (!r || !levels.length) return r;
+      const ps = levels.map(x => x[0]);
+      return { ...r, priceRange: { minValue: Math.min(r.priceRange.minValue, ...ps), maxValue: Math.max(r.priceRange.maxValue, ...ps) } };
+    } });
+  for (const [price, color, title] of levels)
+    candles.createPriceLine({ price, color, lineWidth: 2, lineStyle: 0, axisLabelVisible: true, title });
+  const l = live[group] = { chart: c, timer: null };
+  let last = null, first = true;
+  const show = b => {
+    const chg = b.close - b.open;
+    const when = new Date(b.time * 1000).toLocaleString([], { timeZone: "UTC", hour: "numeric", minute: "2-digit" });
+    readout.innerHTML = `${ticker} ${when} ET &nbsp; O ${b.open} H ${b.high} L ${b.low} C <b>${b.close}</b>
+      <span class="${chg >= 0 ? "pos" : "neg"}">${chg >= 0 ? "+" : ""}${chg.toFixed(2)}</span>`;
+  };
+  c.subscribeCrosshairMove(e => { const b = e.time && e.seriesData.get(candles); show(b ? { ...b, time: e.time } : last); });
+  async function load() {
+    try {
+      const { bars } = await api(`/api/intraday?t=${encodeURIComponent(ticker)}&i=${liveInterval}`);
+      if (live[group] !== l) return;   // chart was replaced while loading
+      candles.setData(bars);
+      vol.setData(bars.map(b => ({ time: b.time, value: b.volume, color: mix(b.close >= b.open ? up : down, css("--card"), .35) })));
+      last = bars[bars.length - 1];
+      show(last);
+      if (first) { c.timeScale().setVisibleLogicalRange({ from: bars.length - 150, to: bars.length + 4 }); first = false; }
+      status.textContent = `Yahoo Finance, about 20 seconds behind · updated ${new Date().toLocaleTimeString([], { timeZone: "America/New_York" })} ET` +
+        (paper && !paper.marketOpen ? " · market closed" : "");
+    } catch (e) { status.textContent = "Couldn't load real-time data: " + e.message; }
+  }
+  load();
+  l.timer = setInterval(load, 10000);
 }
 
 function wireTabs(root) {
@@ -356,7 +447,8 @@ function renderDetail() {
       </div>
       <div class="tabs" role="tablist" data-group="sig">
         <button role="tab" data-view="plan">Trade plan</button>
-        <button role="tab" data-view="live">Live chart</button>
+        <button role="tab" data-view="rt">Real-time</button>
+        <button role="tab" data-view="live">TradingView (15 min delay)</button>
       </div>
     </div>
     <div class="tiles">
@@ -369,9 +461,16 @@ function renderDetail() {
       <div class="chartbox"><div class="readout" id="sigReadout"></div><div id="sigChart" class="chart"></div></div>
       <div class="legend">${legendHtml(true)}</div>
     </div>
+    <div data-pane="sig-rt" hidden>
+      <div class="rtbar"><span class="mut" id="sigRtStatus"></span><div class="tabs ivs" data-ivs="sig"></div></div>
+      <div class="chartbox"><div class="readout" id="sigRtReadout"></div><div id="sigRt" class="chart"></div></div>
+      <div class="legend"><span><i style="border-color:var(--entry)"></i>Buy</span>
+        <span><i style="border-color:var(--down)"></i>Stop loss</span><span><i style="border-color:var(--up)"></i>Take profit</span></div>
+    </div>
     <div data-pane="sig-live" hidden>
       <div class="chartbox"><div id="sigTv" class="tv"></div></div>
-      <p class="mut" style="font-size:13px;margin:8px 0 0">Live chart from TradingView (some exchanges are delayed). Your levels:
+      <p class="mut" style="font-size:13px;margin:8px 0 0">TradingView's free embedded chart is 15 minutes behind; use the Real-time tab to watch
+        the price now. TradingView is here for its drawing tools and indicators. Your levels:
         buy <b style="color:var(--entry)">${money(s.entry)}</b>, stop <b class="neg">${money(s.stop)}</b>,
         target <b class="pos">${money(s.target)}</b>. Use TradingView's horizontal-line tool to draw them.</p>
     </div>
@@ -427,6 +526,7 @@ function renderSetups() {
 
 function render() {
   charts.forEach(c => c.remove()); charts = [];
+  stopLive("spy"); stopLive("sig");
   renderMarket(); renderList(); renderDetail();
   document.querySelectorAll("[data-paper]").forEach(e => e.hidden = !paper);
   wireTabs(document);
@@ -574,7 +674,10 @@ async function refresh() {
     $("status").hidden = $("paper").hidden = false;
     renderStatus(st); renderPaper(st);
     // Show the Paper buy buttons. A full render() here would rebuild the charts and jump the page to the top.
-    if (first) document.querySelectorAll("[data-paper]").forEach(e => e.hidden = false);
+    if (first) {
+      document.querySelectorAll("[data-paper]").forEach(e => e.hidden = false);
+      for (const g of ["spy", "sig"]) if (view[g] === "rt") setView(g, "rt");   // now that the server is known to be there
+    }
   } catch { /* opened as a plain file: no paper trading */ }
 }
 
