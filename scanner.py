@@ -12,6 +12,7 @@ It is a range of historical outcomes, not a prediction.
 
 Usage:  python scanner.py            (writes dashboard.html and signals.csv)
 """
+import datetime as dt
 import io
 import json
 import os
@@ -201,8 +202,13 @@ def main():
 
     spy_df = yf.download("SPY", period=f"{YEARS}y", auto_adjust=True, progress=False)
     spy_df.columns = spy_df.columns.get_level_values(0)
-    spy = spy_df["Close"]
     data = download(tickers)
+    # Setups are defined on completed daily bars: drop today's bar while the market is still trading.
+    now = pd.Timestamp.now(tz="America/New_York")
+    if now.time() < dt.time(16, 15):
+        spy_df = spy_df[spy_df.index.date < now.date()]
+        data = data[data.index.date < now.date()]
+    spy = spy_df["Close"]
 
     per_stock, pooled, pooled_paths = [], {}, {}
     for t in tickers:
@@ -276,8 +282,12 @@ def main():
     )
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard_template.html"), encoding="utf-8") as f:
         page = f.read().replace("/*__DATA__*/null", json.dumps(payload))
-    with open("dashboard.html", "w", encoding="utf-8") as f:
+    # Write to a temp file first so a running server never serves a half-written page.
+    with open("dashboard.html.tmp", "w", encoding="utf-8") as f:
         f.write(page)
+    os.replace("dashboard.html.tmp", "dashboard.html")
+    with open("last_scan.json", "w", encoding="utf-8") as f:
+        json.dump({"asOf": payload["asOf"]}, f)
 
     print(f"\n{len(signals)} live signals. Wrote dashboard.html and signals.csv")
     for s in signals[:15]:
