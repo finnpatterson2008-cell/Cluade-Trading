@@ -1,0 +1,340 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Trade Dashboard</title>
+<script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root {
+  --bg: #f4f3f1; --card: #ffffff; --fg: #1c1917; --fg2: #4b4642; --mut: #7d7873; --line: #e7e5e4; --grid: #f0eeec;
+  --up: #16a34a; --down: #dc2626; --entry: #2563eb; --proj: #7c3aed; --sma50: #d97706; --sma200: #a8a29e;
+  --sel: #eff6ff; --warn: #b45309;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0e0d0c; --card: #191716; --fg: #f5f5f4; --fg2: #d0ccc8; --mut: #938e89; --line: #2c2927; --grid: #211f1d;
+    --up: #4ade80; --down: #f87171; --entry: #60a5fa; --proj: #a78bfa; --sma50: #fbbf24; --sma200: #78716c;
+    --sel: #16203a; --warn: #fbbf24;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1440px; margin: 0 auto; padding: 24px 16px 48px; }
+h1 { font-size: 24px; margin: 0; }
+h2 { font-size: 17px; margin: 0 0 12px; }
+.mut { color: var(--mut); } .fg2 { color: var(--fg2); }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+.note { border-left: 4px solid var(--warn); margin: 16px 0; font-size: 14px; color: var(--fg2); padding: 12px 16px; }
+.grid { display: grid; grid-template-columns: 260px 1fr; gap: 16px; margin-top: 16px; align-items: start; }
+@media (max-width: 900px) { .grid { grid-template-columns: 1fr; } .list { flex-direction: row !important; overflow-x: auto; max-height: none !important; } .item { min-width: 200px; } }
+.list { display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 40px); overflow-y: auto; position: sticky; top: 16px; }
+.item { text-align: left; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px;
+  color: inherit; font: inherit; cursor: pointer; }
+.item:hover { border-color: var(--mut); }
+.item[aria-selected="true"] { border-color: var(--entry); background: var(--sel); box-shadow: inset 3px 0 0 var(--entry); }
+.item .top { display: flex; justify-content: space-between; font-weight: 650; font-size: 16px; }
+.item .sub { font-size: 13px; color: var(--mut); }
+.head { display: flex; flex-wrap: wrap; gap: 12px; justify-content: space-between; align-items: center; }
+.tabs { display: inline-flex; background: var(--bg); border: 1px solid var(--line); border-radius: 10px; padding: 3px; }
+.tabs button { font: inherit; font-size: 14px; border: 0; background: transparent; color: var(--fg2); padding: 6px 14px; border-radius: 8px; cursor: pointer; }
+.tabs button[aria-selected="true"] { background: var(--card); color: var(--fg); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / .15); }
+.chartbox { position: relative; margin-top: 14px; }
+.chart { height: 540px; width: 100%; }
+.chart.small { height: 380px; }
+.tv { height: 620px; width: 100%; border-radius: 10px; overflow: hidden; border: 1px solid var(--line); }
+.tv.small { height: 460px; }
+.readout { position: absolute; top: 6px; left: 8px; z-index: 3; font-size: 13px; color: var(--fg2); pointer-events: none;
+  font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--card) 85%, transparent); padding: 2px 6px; border-radius: 6px; }
+.legend { display: flex; flex-wrap: wrap; gap: 16px; font-size: 13px; color: var(--fg2); margin: 10px 0 0; }
+.legend i { display: inline-block; width: 18px; height: 0; border-top: 3px solid; vertical-align: middle; margin-right: 6px; }
+.legend i.band { height: 10px; border: 0; border-radius: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 16px 0 0; }
+.tile { border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.tile .k { font-size: 13px; color: var(--mut); }
+.tile .v { font-size: 24px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.tile .s { font-size: 13px; color: var(--fg2); }
+.tile.stop { border-left: 5px solid var(--down); } .tile.target { border-left: 5px solid var(--up); } .tile.entry { border-left: 5px solid var(--entry); }
+.row { display: flex; flex-wrap: wrap; gap: 16px; align-items: end; }
+label { font-size: 13px; color: var(--mut); display: flex; flex-direction: column; gap: 4px; }
+input { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); width: 150px; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); }
+th { font-size: 13px; color: var(--mut); font-weight: 600; }
+.pos { color: var(--up); } .neg { color: var(--down); }
+.pill { display: inline-block; padding: 2px 10px; border-radius: 99px; font-weight: 600; font-size: 13px; margin-right: 6px; }
+.pill.pos { background: color-mix(in srgb, var(--up) 15%, transparent); }
+.pill.neg { background: color-mix(in srgb, var(--down) 15%, transparent); }
+.scroll { overflow-x: auto; }
+section { margin-top: 16px; }
+details summary { cursor: pointer; color: var(--fg2); }
+[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Trade Dashboard</h1>
+  <div class="mut" id="meta"></div>
+
+  <div class="card note"><b>Read this first.</b> Nothing can tell you for certain where a stock will go. The purple shaded
+  area on each trade-plan chart is the range of what actually happened in the 20 trading days after past cases of the same
+  setup: half of outcomes landed in the darker band, 80% in the lighter band. It's a range of outcomes, not a forecast.</div>
+
+  <section class="card">
+    <div class="head">
+      <h2 style="margin:0">Market outlook: S&amp;P 500 (SPY)</h2>
+      <div class="tabs" role="tablist" data-group="spy">
+        <button role="tab" data-view="plan">Outlook</button>
+        <button role="tab" data-view="live">Live chart</button>
+      </div>
+    </div>
+    <div id="marketText" class="fg2" style="margin-top:10px"></div>
+    <div data-pane="spy-plan">
+      <div class="chartbox"><div class="readout" id="spyReadout"></div><div id="spyChart" class="chart small"></div></div>
+      <div class="legend" id="spyLegend"></div>
+    </div>
+    <div data-pane="spy-live" hidden><div class="chartbox"><div id="spyTv" class="tv small"></div></div></div>
+  </section>
+
+  <div class="grid">
+    <div>
+      <h2 style="margin-top:4px">Today's setups <span class="mut" id="count"></span></h2>
+      <div class="list" id="list" role="listbox" aria-label="Signals"></div>
+    </div>
+    <div class="card" id="detail"></div>
+  </div>
+
+  <section class="card">
+    <h2>How each setup has done across every stock</h2>
+    <div class="scroll"><table id="setups"></table></div>
+    <p class="mut" style="font-size:13px;margin-bottom:0">Backtests ignore commissions, slippage and gaps past the stop, and use
+    today's index members, so real results will be somewhat worse. "Avg result" is in R: 1R = the amount risked (entry minus stop).</p>
+  </section>
+</main>
+
+<script>
+const DATA = /*__DATA__*/null;
+const $ = id => document.getElementById(id);
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const dark = () => matchMedia("(prefers-color-scheme: dark)").matches;
+const money = v => "$" + v.toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const pct = v => v == null ? "–" : Math.round(v * 100) + "%";
+const rr = v => v == null ? "–" : (v >= 0 ? "+" : "") + v.toFixed(2) + "R";
+const view = { spy: "plan", sig: "plan" };
+try { Object.assign(view, JSON.parse(localStorage.getItem("views") || "{}")); } catch {}
+let selected = 0, charts = [];
+
+// Solid blend of two hex colors (the chart library needs opaque fills for the shaded bands).
+function mix(a, b, t) {
+  const p = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+  const [x, y] = [p(a), p(b)];
+  return "#" + x.map((v, i) => Math.round(v * t + y[i] * (1 - t)).toString(16).padStart(2, "0")).join("");
+}
+
+function legendHtml(withLevels) {
+  const p = css("--proj"), card = css("--card");
+  return (withLevels ? `<span><i style="border-color:var(--entry)"></i>Entry</span>
+    <span><i style="border-color:var(--down)"></i>Stop loss</span>
+    <span><i style="border-color:var(--up)"></i>Take profit</span>` : "") + `
+    <span><i style="border-color:var(--sma50)"></i>50-day avg</span>
+    <span><i style="border-color:var(--sma200)"></i>200-day avg</span>
+    <span><i style="border-color:var(--proj)"></i>Typical path</span>
+    <span><i class="band" style="background:${mix(p, card, .32)}"></i>Half of outcomes</span>
+    <span><i class="band" style="background:${mix(p, card, .14)}"></i>80% of outcomes</span>`;
+}
+
+function makeChart(el, readout, d, levels) {
+  const card = css("--card");
+  const c = LightweightCharts.createChart(el, {
+    autoSize: true,
+    layout: { background: { color: card }, textColor: css("--fg2"), fontSize: 13, fontFamily: "system-ui, sans-serif" },
+    grid: { vertLines: { visible: false }, horzLines: { color: css("--grid") } },
+    rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.06 } },
+    timeScale: { borderVisible: false, rightOffset: 2 },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+    handleScroll: { mouseWheel: false }, handleScale: { mouseWheel: false },   // let the page scroll over the chart
+  });
+  const quiet = { priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
+  if (d.proj) {
+    // Shaded bands: paint top-down with opaque fills, then mask below the 10th percentile with the card color.
+    const p = css("--proj"), light = mix(p, card, .14), strong = mix(p, card, .32);
+    for (const [k, fill] of [["p90", light], ["p75", strong], ["p25", light], ["p10", card]]) {
+      const a = c.addAreaSeries({ ...quiet, topColor: fill, bottomColor: fill, lineColor: fill, lineWidth: 1 });
+      a.setData(d.proj[k]);
+    }
+  }
+  const line = (data, color, width) => c.addLineSeries({ ...quiet, color, lineWidth: width }).setData(data);
+  line(d.chart.sma200, css("--sma200"), 2);
+  line(d.chart.sma50, css("--sma50"), 2);
+  if (d.proj) line(d.proj.p50, css("--proj"), 3);
+  const up = css("--up"), down = css("--down");
+  const candles = c.addCandlestickSeries({ upColor: up, downColor: down, borderVisible: false, wickUpColor: up, wickDownColor: down,
+    priceLineVisible: false });
+  candles.setData(d.chart.candles);
+  const bars = d.chart.candles, last = bars[bars.length - 1];
+  const end = d.proj ? d.proj.p50[d.proj.p50.length - 1].time : last.time;
+  for (const [price, color, title] of levels) {
+    // A line series (not just a price line) so the level stays visible on top of the shaded projection.
+    line([{ time: bars[0].time, value: price }, { time: end, value: price }], color, 2);
+    candles.createPriceLine({ price, color, lineWidth: 2, lineStyle: 0, lineVisible: false, axisLabelVisible: true, title });
+  }
+
+  const show = b => {
+    const chg = b.close - b.open;
+    readout.innerHTML = `${b.time} &nbsp; O ${b.open} &nbsp; H ${b.high} &nbsp; L ${b.low} &nbsp; C <b>${b.close}</b>
+      <span class="${chg >= 0 ? "pos" : "neg"}">${chg >= 0 ? "+" : ""}${(chg / b.open * 100).toFixed(2)}%</span>`;
+  };
+  show(last);
+  c.subscribeCrosshairMove(e => {
+    const b = e.time && e.seriesData.get(candles);
+    if (b) show({ ...b, time: e.time }); else show(last);
+  });
+  c.timeScale().setVisibleLogicalRange({ from: bars.length - 100, to: bars.length + 22 });
+  charts.push(c);
+}
+
+// TradingView's free embeddable chart, loaded only when its tab is opened.
+function tradingView(el, ticker) {
+  const symbol = ticker.replace("-", ".");
+  if (el.dataset.symbol === symbol + dark()) return;
+  el.dataset.symbol = symbol + dark();
+  el.innerHTML = `<div class="tradingview-widget-container" style="height:100%;width:100%">
+    <div class="tradingview-widget-container__widget" style="height:100%;width:100%"></div></div>`;
+  const s = document.createElement("script");
+  s.src = "https://s3.tradingview.com/external-embedding/embed-widget-advanced-chart.js";
+  s.async = true;
+  s.textContent = JSON.stringify({
+    autosize: true, symbol, interval: "D", timezone: "America/New_York", theme: dark() ? "dark" : "light",
+    style: "1", locale: "en", allow_symbol_change: true, calendar: false, withdateranges: true,
+    hide_side_toolbar: false, details: true, support_host: "https://www.tradingview.com",
+    backgroundColor: css("--card"), gridColor: css("--grid"),
+  });
+  el.firstElementChild.appendChild(s);
+}
+
+function setView(group, v) {
+  view[group] = v;
+  try { localStorage.setItem("views", JSON.stringify(view)); } catch {}
+  document.querySelectorAll(`[data-group="${group}"] button`).forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
+  document.querySelectorAll(`[data-pane^="${group}-"]`).forEach(p => p.hidden = p.dataset.pane !== `${group}-${v}`);
+  if (v === "live") tradingView($(group === "spy" ? "spyTv" : "sigTv"), group === "spy" ? "SPY" : DATA.signals[selected].ticker);
+}
+
+function wireTabs(root) {
+  root.querySelectorAll(".tabs").forEach(t => t.querySelectorAll("button").forEach(b =>
+    b.onclick = () => setView(t.dataset.group, b.dataset.view)));
+}
+
+function renderMarket() {
+  const m = DATA.market, p = m.proj;
+  const regime = m.up
+    ? `<span class="pill pos">Uptrend</span> SPY at <b>${money(m.close)}</b> is above its 200-day average (${money(m.sma200)}).`
+    : `<span class="pill neg">Downtrend</span> SPY at <b>${money(m.close)}</b> is below its 200-day average (${money(m.sma200)}). Buy setups have historically worked worse in these conditions.`;
+  const last = k => p[k][p[k].length - 1].value;
+  const outlook = p ? ` When SPY looked like this in the past ${DATA.years} years, it was higher 20 trading days later
+    <b>${pct(p.upProb)}</b> of the time. Half of those outcomes ended between <b>${money(last("p25"))}</b> and
+    <b>${money(last("p75"))}</b>.` : "";
+  $("marketText").innerHTML = regime + outlook;
+  $("spyLegend").innerHTML = legendHtml(false);
+  makeChart($("spyChart"), $("spyReadout"), m, []);
+}
+
+function renderList() {
+  $("count").textContent = `(${DATA.signals.length})`;
+  if (!DATA.signals.length) {
+    $("list").innerHTML = `<div class="card mut">No setups fired on the latest close. Sitting out is a valid trade.</div>`;
+    return;
+  }
+  $("list").innerHTML = DATA.signals.map((s, i) => `
+    <button class="item" role="option" aria-selected="${i === selected}" data-i="${i}">
+      <div class="top"><span>${s.ticker}</span><span>${pct(s.win)}</span></div>
+      <div class="sub">${s.setup}</div>
+      <div class="sub">Avg ${rr(s.exp)} per trade</div>
+    </button>`).join("");
+  $("list").querySelectorAll(".item").forEach(b => b.onclick = () => { selected = +b.dataset.i; render(); });
+}
+
+function renderDetail() {
+  const s = DATA.signals[selected];
+  if (!s) { $("detail").innerHTML = `<p class="mut">No signals today.</p>`; return; }
+  const risk = s.entry - s.stop, reward = s.target - s.entry;
+  const p = s.proj, last = k => p[k][p[k].length - 1].value;
+  $("detail").innerHTML = `
+    <div class="head">
+      <div>
+        <h2 style="margin:0;font-size:22px">${s.ticker} <span class="mut" style="font-weight:400;font-size:16px">· ${s.setup}</span></h2>
+        <div class="fg2" style="font-size:14px">${s.about}</div>
+      </div>
+      <div class="tabs" role="tablist" data-group="sig">
+        <button role="tab" data-view="plan">Trade plan</button>
+        <button role="tab" data-view="live">Live chart</button>
+      </div>
+    </div>
+    <div class="tiles">
+      <div class="tile entry"><div class="k">Buy at</div><div class="v">${money(s.entry)}</div><div class="s">Near the next open</div></div>
+      <div class="tile stop"><div class="k">Stop loss</div><div class="v">${money(s.stop)}</div><div class="s">−${money(risk)} / share (${(risk / s.entry * 100).toFixed(1)}%)</div></div>
+      <div class="tile target"><div class="k">Take profit</div><div class="v">${money(s.target)}</div><div class="s">+${money(reward)} / share (${(reward / s.entry * 100).toFixed(1)}%)</div></div>
+      <div class="tile"><div class="k">Past win rate</div><div class="v">${pct(s.win)}</div><div class="s">Avg ${rr(s.exp)} per trade</div></div>
+    </div>
+    <div data-pane="sig-plan">
+      <div class="chartbox"><div class="readout" id="sigReadout"></div><div id="sigChart" class="chart"></div></div>
+      <div class="legend">${legendHtml(true)}</div>
+    </div>
+    <div data-pane="sig-live" hidden>
+      <div class="chartbox"><div id="sigTv" class="tv"></div></div>
+      <p class="mut" style="font-size:13px;margin:8px 0 0">Live chart from TradingView (some exchanges are delayed). Your levels:
+        buy <b style="color:var(--entry)">${money(s.entry)}</b>, stop <b class="neg">${money(s.stop)}</b>,
+        target <b class="pos">${money(s.target)}</b>. Use TradingView's horizontal-line tool to draw them.</p>
+    </div>
+    ${p ? `<p class="fg2">After ${p.samples.toLocaleString()} past cases of this setup, the price was higher 20 trading days later
+      <b>${pct(p.upProb)}</b> of the time. Scaled to ${s.ticker} today, half would end between
+      <b>${money(last("p25"))}</b> and <b>${money(last("p75"))}</b>. If neither stop nor target is hit, exit after ${DATA.maxHold} trading days.</p>` : ""}
+
+    <h2 style="margin-top:20px">Position size</h2>
+    <div class="row">
+      <label>Account size ($)<input id="acct" type="number" min="0" step="100"></label>
+      <label>Risk per trade (%)<input id="riskPct" type="number" min="0" max="100" step="0.25"></label>
+      <div id="sizeOut" class="fg2" style="font-size:16px"></div>
+    </div>
+    <details style="margin-top:16px"><summary>More detail on this stock</summary>
+      <p class="fg2">${s.ticker}'s own record with this setup: ${s.stockTrades} trades, ${pct(s.stockWin)} wins, avg ${rr(s.stockExp)}.
+      The win rate above blends this with the all-stocks result so a small, lucky sample can't look like a sure thing.
+      Performance vs. S&amp;P 500 over 6 months: ${pct(s.rs6m)}. RSI(14): ${s.rsi14.toFixed(0)}. Index: ${s.index}.</p>
+    </details>`;
+  const acct = $("acct"), rp = $("riskPct");
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem("sizing") || "{}"); } catch {}
+  acct.value = saved.acct ?? 10000; rp.value = saved.riskPct ?? 1;
+  const size = () => {
+    const a = +acct.value, r = +rp.value;
+    try { localStorage.setItem("sizing", JSON.stringify({ acct: a, riskPct: r })); } catch {}
+    const shares = Math.floor(a * r / 100 / risk);
+    $("sizeOut").innerHTML = shares > 0
+      ? `Buy <b>${shares}</b> shares (${money(shares * s.entry)}). If stopped: <span class="neg">−${money(shares * risk)}</span>.
+         If target hit: <span class="pos">+${money(shares * reward)}</span>.`
+      : `Risk amount is smaller than one share's risk (${money(risk)}).`;
+  };
+  acct.oninput = rp.oninput = size; size();
+  makeChart($("sigChart"), $("sigReadout"), s, [[s.entry, css("--entry"), "Buy"], [s.stop, css("--down"), "Stop"], [s.target, css("--up"), "Target"]]);
+}
+
+function renderSetups() {
+  $("setups").innerHTML = `<tr><th>Setup</th><th>Past trades</th><th>Win rate</th><th>Avg result</th></tr>` +
+    DATA.setups.map(s => `<tr><td>${s.name}</td><td>${s.trades.toLocaleString()}</td><td>${pct(s.win)}</td>
+      <td class="${s.exp >= 0 ? "pos" : "neg"}">${rr(s.exp)}</td></tr>`).join("");
+}
+
+function render() {
+  charts.forEach(c => c.remove()); charts = [];
+  renderMarket(); renderList(); renderDetail();
+  wireTabs(document);
+  setView("spy", view.spy); setView("sig", view.sig);
+}
+
+$("meta").textContent = `Data as of close ${DATA.asOf} · ${DATA.universe} stocks scanned (S&P 500 + Nasdaq-100) · buy setups only`;
+renderSetups();
+render();
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", render);
+</script>
+</body>
+</html>
