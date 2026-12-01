@@ -26,7 +26,8 @@ YEARS = 5                 # history used for backtests
 STOP_ATR = 2.0            # stop = entry - 2 x ATR
 TARGET_ATR = 3.0          # target = entry + 3 x ATR
 MAX_HOLD = 20             # trading days before a time exit (also the projection length)
-PRIOR_WEIGHT = 30         # how strongly a stock's small sample is pulled toward the universe-wide rate
+RECENT_YEARS = 2          # window for the universe-wide prior (edges have decayed; see research.py)
+PRIOR_WEIGHT = 30        # how strongly a stock's small sample is pulled toward the universe-wide rate
 MIN_PRICE, MIN_DOLLAR_VOL = 10, 20e6
 CHART_BARS = 180          # bars of history shown on each chart
 PCTS = [10, 25, 50, 75, 90]
@@ -116,7 +117,7 @@ def setups(x):
 
 
 def simulate(x, signal):
-    """Trade every non-overlapping signal with the stop/target rules. Returns list of R multiples."""
+    """Trade every non-overlapping signal with the stop/target rules. Returns list of (entry date, R multiple)."""
     c, h, l, atr = x.close.values, x.high.values, x.low.values, x.atr.values
     sig = signal.fillna(False).values
     rs, i, n = [], 0, len(c)
@@ -139,7 +140,7 @@ def simulate(x, signal):
             if r is None:
                 r = (c[last] - entry) / risk
                 j = last
-            rs.append(r)
+            rs.append((x.index[i], r))
             i = j + 1
         else:
             i += 1
@@ -222,15 +223,20 @@ def main():
         last = x.iloc[-1]
         liquid = last.close >= MIN_PRICE and last.dollar_vol >= MIN_DOLLAR_VOL
         for name, sig in setups(x).items():
-            rs = simulate(x, sig)
-            pooled.setdefault(name, []).extend(rs)
+            trades = simulate(x, sig)
+            rs = [r for _, r in trades]
+            pooled.setdefault(name, []).extend(trades)
             pooled_paths.setdefault(name, []).append(forward_paths(x, sig))
             if liquid and bool(sig.iloc[-1]):
                 per_stock.append(dict(ticker=t, index=index_of[t], setup=name, rs=rs, x=x,
                                       close=last.close, atr=last.atr, rsi14=last.rsi14,
                                       rs126=last.rs126))
 
-    pooled_stats = {k: stats(v) for k, v in pooled.items()}
+    # These edges have faded over time (see research.py), so the prior every signal is pulled
+    # toward is the last RECENT_YEARS of trades, not the full history.
+    cutoff = spy.index[-1] - pd.DateOffset(years=RECENT_YEARS)
+    pooled_stats = {k: stats([r for _, r in v]) for k, v in pooled.items()}
+    recent_stats = {k: stats([r for d, r in v if d >= cutoff]) for k, v in pooled.items()}
     pooled_paths = {k: np.vstack(v) for k, v in pooled_paths.items()}
 
     # Market: SPY's own history, split by whether it was above its 200-day average.
@@ -251,12 +257,13 @@ def main():
     signals = []
     for p in per_stock:
         n, win, exp = stats(p["rs"])
-        pn, pwin, pexp = pooled_stats[p["setup"]]
+        pn, pwin, pexp = recent_stats[p["setup"]]
         wins = int((np.array(p["rs"]) > 0).sum()) if n else 0
-        # Blend the stock's own record with the universe-wide record for this setup.
+        # Blend the stock's own record with the recent universe-wide record for this setup.
         win_adj = (wins + PRIOR_WEIGHT * pwin) / (n + PRIOR_WEIGHT)
         exp_adj = ((exp * n if n else 0) + PRIOR_WEIGHT * pexp) / (n + PRIOR_WEIGHT)
-        score = exp_adj * (1 if market_up else 0.6) + 0.1 * np.clip(p["rs126"], -0.5, 0.5)
+        # No market-regime penalty: research.py found these setups did no worse when SPY was below its 200-day.
+        score = exp_adj + 0.1 * np.clip(p["rs126"], -0.5, 0.5)
         entry, atr = float(p["close"]), float(p["atr"])
         signals.append(dict(
             ticker=p["ticker"], index=p["index"], setup=p["setup"], about=SETUP_INFO[p["setup"]],
@@ -278,7 +285,10 @@ def main():
         asOf=as_of.strftime("%Y-%m-%d"), universe=len(tickers), years=YEARS,
         stopAtr=STOP_ATR, targetAtr=TARGET_ATR, maxHold=MAX_HOLD,
         market=market, signals=signals,
-        setups=[dict(name=k, trades=n, win=float(w), exp=float(e)) for k, (n, w, e) in pooled_stats.items()],
+        recentYears=RECENT_YEARS,
+        setups=[dict(name=k, trades=n, win=float(w), exp=float(e), recentTrades=recent_stats[k][0],
+                     recentWin=float(recent_stats[k][1]), recentExp=float(recent_stats[k][2]))
+                for k, (n, w, e) in pooled_stats.items()],
     )
     with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "dashboard_template.html"), encoding="utf-8") as f:
         page = f.read().replace("/*__DATA__*/null", json.dumps(payload))

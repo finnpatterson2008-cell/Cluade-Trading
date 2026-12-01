@@ -51,10 +51,10 @@ DEFAULT_BOT = {
     "riskPct": 1.0,          # % of account lost if a trade hits its stop
     "maxPositions": 8,
     "maxPositionPct": 20.0,  # cap on one position's size, % of account
-    "minWin": 0.44,          # skip setups whose blended historical win rate is below this
-    "minExp": 0.0,           # ...or whose average result (R) is at or below this
+    "minWin": 0.42,          # skip setups whose blended historical win rate is below this
+    "minExp": 0.05,          # ...or whose average result (R) is at or below this; covers slippage
     "maxChaseAtr": 0.5,      # skip if price is already this many ATRs above the planned entry
-    "onlyUptrend": True,     # no new buys while SPY is below its 200-day average
+    "onlyUptrend": False,    # no new buys while SPY is below its 200-day average (research.py: didn't help)
     "earningsDays": 10,      # skip stocks reporting earnings within this many calendar days (0 = off)
     "lastRunDay": None,
 }
