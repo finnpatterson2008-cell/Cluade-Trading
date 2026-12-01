@@ -453,20 +453,34 @@ async function paperBuy(order, msgEl) {
   } catch (e) { say(msgEl, e.message, false); }
 }
 
+// Where the price sits between stop (left) and target (right), with a tick at the entry price.
+function progress(p) {
+  const at = v => Math.max(0, Math.min(100, (v - p.stop) / (p.target - p.stop) * 100));
+  const now = at(p.last), entry = at(p.entry), color = p.last >= p.entry ? "var(--up)" : "var(--down)";
+  return `<div title="${money(p.stop)} → ${money(p.target)}" style="position:relative;width:120px;height:8px;border-radius:4px;background:var(--line)">
+    <div style="position:absolute;left:${Math.min(now, entry)}%;width:${Math.abs(now - entry)}%;top:0;bottom:0;background:${color};border-radius:4px"></div>
+    <div style="position:absolute;left:${entry}%;top:-3px;bottom:-3px;width:2px;background:var(--fg2)"></div></div>`;
+}
+
 function renderPaper(st) {
   const ret = st.equity / st.startCash - 1, sign = v => (v >= 0 ? "+" : "−") + money(Math.abs(v));
+  const day = st.dayStart && st.dayStart.day === new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" })
+    ? st.equity - st.dayStart.equity : null;
   $("acctTiles").innerHTML = `
     <div class="tile"><div class="k">Account value</div><div class="v">${money(st.equity)}</div>
       <div class="s ${ret >= 0 ? "pos" : "neg"}">${ret >= 0 ? "+" : ""}${(ret * 100).toFixed(2)}% since start</div></div>
+    <div class="tile"><div class="k">Today</div><div class="v ${day == null ? "" : day >= 0 ? "pos" : "neg"}">${day == null ? "–" : sign(day)}</div>
+      <div class="s">${day == null ? "Starts at the open" : ((day / st.dayStart.equity) * 100).toFixed(2) + "% today"}</div></div>
     <div class="tile"><div class="k">Cash</div><div class="v">${money(st.cash)}</div><div class="s">Started with ${money(st.startCash)}</div></div>
     <div class="tile"><div class="k">Open P&amp;L</div><div class="v ${st.openPnl >= 0 ? "pos" : "neg"}">${sign(st.openPnl)}</div><div class="s">${st.positions.length} open</div></div>
     <div class="tile"><div class="k">Closed P&amp;L</div><div class="v ${st.realizedPnl >= 0 ? "pos" : "neg"}">${sign(st.realizedPnl)}</div>
       <div class="s">${st.closed.length} trades, ${st.closed.length ? pct(st.closed.filter(c => c.pnl > 0).length / st.closed.length) : "–"} won</div></div>`;
   $("positions").innerHTML = st.positions.length
-    ? `<tr><th>Ticker</th><th>Shares</th><th>Bought at</th><th>Now</th><th>P&amp;L</th><th>Stop</th><th>Target</th><th></th></tr>` +
+    ? `<tr><th>Ticker</th><th>Shares</th><th>Bought at</th><th>Now</th><th>P&amp;L</th><th>Stop</th><th>Target</th><th>Stop ← → Target</th><th></th></tr>` +
       st.positions.map(p => `<tr><td><b>${p.ticker}</b>${p.by === "bot" ? ` <span class="badge">bot</span>` : ""}</td><td>${p.shares}</td><td>${money(p.entry)}</td><td>${money(p.last)}</td>
         <td class="${p.pnl >= 0 ? "pos" : "neg"}">${sign(p.pnl)} (${((p.last / p.entry - 1) * 100).toFixed(2)}%)</td>
         <td class="neg">${p.stop ? money(p.stop) : "–"}</td><td class="pos">${p.target ? money(p.target) : "–"}</td>
+        <td>${p.stop && p.target ? progress(p) : ""}</td>
         <td><button class="btn small" data-close="${p.id}">Sell</button></td></tr>`).join("")
     : `<tr><td class="mut">No open positions. Pick a setup below and press Paper buy, or use the order form.</td></tr>`;
   $("positions").querySelectorAll("[data-close]").forEach(b => b.onclick = async () => {
@@ -509,7 +523,9 @@ function renderBot(b) {
 
 let eqChart = null, eqSeries = null;
 function renderEquity(st) {
-  const pts = [...new Map(st.equityHistory.map(p => [Math.floor(Date.parse(p.t) / 1000), p.v])).entries()]
+  // The chart library shows times as UTC, so feed it New York wall-clock time (the server's
+  // stamps are ET with an offset; drop the offset and read the clock time as if it were UTC).
+  const pts = [...new Map(st.equityHistory.map(p => [Math.floor(Date.parse(p.t.slice(0, 19) + "Z") / 1000), p.v])).entries()]
     .sort((a, b) => a[0] - b[0]).map(([time, value]) => ({ time, value }));
   $("eqEmpty").hidden = pts.length > 1;
   if (!eqChart) {
@@ -519,12 +535,13 @@ function renderEquity(st) {
       grid: { vertLines: { visible: false }, horzLines: { color: css("--grid") } },
       rightPriceScale: { borderVisible: false }, timeScale: { borderVisible: false, timeVisible: true },
       handleScroll: { mouseWheel: false }, handleScale: { mouseWheel: false },
-      localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) },
+      localization: { timeFormatter: t => new Date(t * 1000).toLocaleString([], { timeZone: "UTC", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) + " ET" },
     });
     eqSeries = eqChart.addAreaSeries({ lineColor: css("--entry"), lineWidth: 2,
       topColor: mix(css("--entry"), css("--card"), .25), bottomColor: css("--card"), priceLineVisible: false });
   }
   eqSeries.setData(pts);
+  eqChart.timeScale().fitContent();
 }
 
 async function saveBot(extra = {}) {
@@ -556,7 +573,8 @@ async function refresh() {
     if (st.scan.asOf && st.scan.asOf > DATA.asOf && !st.scan.running) return location.reload();   // new scan is ready
     $("status").hidden = $("paper").hidden = false;
     renderStatus(st); renderPaper(st);
-    if (first) render();     // show the Paper buy buttons
+    // Show the Paper buy buttons. A full render() here would rebuild the charts and jump the page to the top.
+    if (first) document.querySelectorAll("[data-paper]").forEach(e => e.hidden = false);
   } catch { /* opened as a plain file: no paper trading */ }
 }
 

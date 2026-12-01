@@ -198,6 +198,7 @@ def snapshot(acct, prices):
         "realizedPnl": round(sum(c["pnl"] for c in acct["closed"]), 2),
         "positions": positions, "closed": acct["closed"][:200], "equityHistory": acct["equity"][-2000:],
         "bot": acct["bot"], "log": acct["log"][:100], "stats": stats(acct["closed"]),
+        "dayStart": acct.get("dayStart"),
     }
 
 
@@ -311,6 +312,19 @@ def monitor():
     last_equity_log, warned = 0, {}
     while True:
         try:
+            t = now_et()
+            if not market_open(t) and t.weekday() < 5 and t.time() >= dt.time(16, 0):
+                with lock:
+                    acct = load()
+                    ds = acct.get("dayStart") or {}
+                    if ds.get("day") == t.date().isoformat() and not ds.get("summarized"):
+                        prices = quotes([p["ticker"] for p in acct["positions"]]) if acct["positions"] else {}
+                        eq = snapshot(acct, prices)["equity"]
+                        today = [c for c in acct["closed"] if c["closed"].startswith(ds["day"])]
+                        log(acct, f"Day summary: account ${eq:,.2f} ({eq - ds['equity']:+,.2f} today), "
+                                  f"{len(today)} trades closed, {len(acct['positions'])} open")
+                        ds["summarized"] = True
+                        save(acct)
             if market_open():
                 with lock:
                     acct = load()
@@ -334,8 +348,11 @@ def monitor():
                             close_position(acct, p, px, "Take profit")
                         elif held >= MAX_HOLD:
                             close_position(acct, p, px, f"Time exit ({MAX_HOLD} days)")
+                    eq = snapshot(acct, prices)["equity"]
+                    if (acct.get("dayStart") or {}).get("day") != today.isoformat():
+                        acct["dayStart"] = {"day": today.isoformat(), "equity": eq}
                     if time.time() - last_equity_log > 300:
-                        acct["equity"].append({"t": stamp(), "v": snapshot(acct, prices)["equity"]})
+                        acct["equity"].append({"t": stamp(), "v": eq})
                         last_equity_log = time.time()
                     save(acct)
         except Exception:
