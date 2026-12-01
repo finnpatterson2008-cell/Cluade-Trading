@@ -54,6 +54,8 @@ DEFAULT_BOT = {
     "minWin": 0.44,          # skip setups whose blended historical win rate is below this
     "minExp": 0.0,           # ...or whose average result (R) is at or below this
     "maxChaseAtr": 0.5,      # skip if price is already this many ATRs above the planned entry
+    "onlyUptrend": True,     # no new buys while SPY is below its 200-day average
+    "earningsDays": 10,      # skip stocks reporting earnings within this many calendar days (0 = off)
     "lastRunDay": None,
 }
 
@@ -220,6 +222,24 @@ def read_signals():
     return sorted(rows, key=lambda r: -r["score"])
 
 
+def next_earnings(ticker):
+    """Next earnings date from Yahoo, or None if unknown."""
+    try:
+        dates = yf.Ticker(ticker).calendar.get("Earnings Date") or []
+        upcoming = [d for d in dates if d >= now_et().date()]
+        return min(upcoming) if upcoming else None
+    except Exception:
+        return None
+
+
+def market_up():
+    try:
+        with open(SCAN_FILE, encoding="utf-8") as f:
+            return json.load(f).get("marketUp", True)
+    except (FileNotFoundError, ValueError):
+        return True
+
+
 def run_bot(acct):
     """Buy today's best setups once per trading day. Caller holds the lock and saves."""
     bot, today = acct["bot"], now_et().date().isoformat()
@@ -227,6 +247,9 @@ def run_bot(acct):
     as_of = scanned_as_of()
     if as_of is None or as_of < latest_close_date():
         log(acct, f"Bot: scan is out of date (as of {as_of}), skipping today's entries")
+        return
+    if bot["onlyUptrend"] and not market_up():
+        log(acct, "Bot: S&P 500 is below its 200-day average, no new buys today")
         return
     held = {p["ticker"] for p in acct["positions"]}
     candidates = [s for s in read_signals() if s["ticker"] not in held]
@@ -257,6 +280,8 @@ def run_bot(acct):
             why = f"price ${px:,.2f} already above target"
         elif px - s["entry"] > bot["maxChaseAtr"] * s["atr"]:
             why = f"price ${px:,.2f} ran {(px - s['entry']) / s['atr']:.1f} ATR past entry ${s['entry']:,.2f}"
+        elif bot["earningsDays"] and (e := next_earnings(t)) and (e - now_et().date()).days <= bot["earningsDays"]:
+            why = f"earnings on {e:%b %d} could jump past the stop"
         if why:
             log(acct, f"Bot: skip {t}: {why}")
             continue
@@ -451,7 +476,7 @@ class Handler(SimpleHTTPRequestHandler):
     def bot(self, b):
         """Change auto-trader settings. Numbers are range-checked so a typo can't bet the account."""
         limits = {"riskPct": (0.1, 5), "maxPositions": (1, 30), "maxPositionPct": (1, 100),
-                  "minWin": (0, 1), "minExp": (-1, 2), "maxChaseAtr": (0, 5)}
+                  "minWin": (0, 1), "minExp": (-1, 2), "maxChaseAtr": (0, 5), "earningsDays": (0, 60)}
         with lock:
             acct = load()
             bot = acct["bot"]
@@ -460,7 +485,9 @@ class Handler(SimpleHTTPRequestHandler):
                     v = float(b[k])
                     if not lo <= v <= hi:
                         raise ValueError(f"{k} must be between {lo} and {hi}")
-                    bot[k] = int(v) if k == "maxPositions" else v
+                    bot[k] = int(v) if k in ("maxPositions", "earningsDays") else v
+            if "onlyUptrend" in b:
+                bot["onlyUptrend"] = bool(b["onlyUptrend"])
             if "enabled" in b and bool(b["enabled"]) != bot["enabled"]:
                 bot["enabled"] = bool(b["enabled"])
                 log(acct, "Bot turned " + ("ON" if bot["enabled"] else "OFF"))

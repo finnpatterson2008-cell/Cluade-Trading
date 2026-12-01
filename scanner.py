@@ -287,7 +287,7 @@ def main():
         f.write(page)
     os.replace("dashboard.html.tmp", "dashboard.html")
     with open("last_scan.json", "w", encoding="utf-8") as f:
-        json.dump({"asOf": payload["asOf"]}, f)
+        json.dump({"asOf": payload["asOf"], "marketUp": market_up}, f)
 
     print(f"\n{len(signals)} live signals. Wrote dashboard.html and signals.csv")
     for s in signals[:15]:
