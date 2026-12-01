@@ -317,6 +317,8 @@ class Handler(SimpleHTTPRequestHandler):
 
 
 def main():
+    if sys.stdout is None:      # started hidden with pythonw (auto-start): log to a file instead
+        sys.stdout = sys.stderr = open(os.path.join(HERE, "server.log"), "a", buffering=1, encoding="utf-8")
     threading.Thread(target=scheduler, daemon=True).start()
     threading.Thread(target=monitor, daemon=True).start()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
