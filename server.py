@@ -46,6 +46,11 @@ BOT_START = dt.time(9, 45) # let the opening auction settle before the bot buys
 ET = ZoneInfo("America/New_York")
 TICKER_RE = re.compile(r"^[A-Z][A-Z.\-]{0,9}$")
 
+# yfinance keeps a small SQLite cache; sharing it with a running scanner.py made downloads fail
+# with "no such table: _tz_kv". Give the server its own.
+os.makedirs(os.path.join(HERE, ".cache", "server"), exist_ok=True)
+yf.set_tz_cache_location(os.path.join(HERE, ".cache", "server"))
+
 DEFAULT_BOT = {
     "enabled": False,
     "riskPct": 1.0,          # % of account lost if a trade hits its stop
@@ -303,7 +308,7 @@ def run_bot(acct):
 # ---------------------------------------------------------------- monitor
 def monitor():
     """During market hours: run the bot once a day, then enforce stops / targets / time limits."""
-    last_equity_log = 0
+    last_equity_log, warned = 0, {}
     while True:
         try:
             if market_open():
@@ -317,6 +322,10 @@ def monitor():
                     for p in list(acct["positions"]):
                         px = prices.get(p["ticker"])
                         if px is None:
+                            # A missed price means a missed stop, so say so (at most every 10 minutes).
+                            if time.time() - warned.get(p["ticker"], 0) > 600:
+                                log(acct, f"Warning: couldn't get a price for {p['ticker']}, stop/target not checked")
+                                warned[p["ticker"]] = time.time()
                             continue
                         held = np.busday_count(dt.date.fromisoformat(p["opened"][:10]), today)
                         if p.get("stop") and px <= p["stop"]:
@@ -445,7 +454,7 @@ class Handler(SimpleHTTPRequestHandler):
             px = quotes([pos["ticker"]]).get(pos["ticker"])
             if px is None:
                 raise ValueError(f"Couldn't get a price for {pos['ticker']}")
-            fill = close_position(acct, pos, px, "Closed by you")
+            fill = close_position(acct, pos, px, str(b.get("reason") or "Closed by you")[:80])
             save(acct)
         return self.send_json({"ok": True, "price": fill})
 

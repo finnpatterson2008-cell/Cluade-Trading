@@ -34,6 +34,11 @@ PCTS = [10, 25, 50, 75, 90]
 
 UA = {"User-Agent": "Mozilla/5.0"}
 
+# Own yfinance cache, so a scan never collides with the server's price checks.
+_CACHE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".cache", "scanner")
+os.makedirs(_CACHE, exist_ok=True)
+yf.set_tz_cache_location(_CACHE)
+
 
 # ---------------------------------------------------------------- universe
 def wiki_table(url, col):
